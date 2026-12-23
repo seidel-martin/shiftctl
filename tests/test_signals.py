@@ -76,13 +76,14 @@ def test_signal_during_a_hanging_rollback_asks_for_a_person(make_api, start):
     api = make_api("degraded")
     put = f"PUT /v1/records/{VIDEO}"
     api.fault(put)
-    api.fault(put, before=lambda: time.sleep(20))
+    # every attempt hangs, or a retry inside the grace period would complete the rollback
+    api.fault(put, times=99, before=lambda: time.sleep(20))
     process = start(api, soak=0.1)
     wait_for(lambda: api.count(put) == 2)
     api.fault(f"GET /v1/records/{VIDEO}", before=lambda: time.sleep(20))
     out, _ = stop(process, signal.SIGINT)
     assert process.returncode == 130
-    assert "ROLLBACK" in out and "ACTION NEEDED" in out
+    assert "ROLLBACK" in out and "ACTION NEEDED" in out, out
 
 
 def test_closed_output_pipes_do_not_cancel_a_rollback(make_api, start):
