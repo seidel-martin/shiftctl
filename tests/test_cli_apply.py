@@ -1,13 +1,11 @@
 import json
-import os
-import signal
 import threading
 
 import pytest
 from conftest import ROOT
 
 from shiftctl import cli
-from shiftctl.apply import Result
+from shiftctl.apply import Result, Rollout
 from shiftctl.cli import exit_code
 
 API, VIDEO, WEB, STATUS = (f"{h}.streamco.example" for h in ("api", "video", "web", "status"))
@@ -106,24 +104,43 @@ def test_hostnames_run_in_parallel_up_to_the_limit(api, run_cli, planned, plan_p
     assert not together.broken
 
 
+def test_no_more_hostnames_than_the_limit_run_together(
+    api, run_cli, planned, plan_path, monkeypatch
+):
+    lock, running, most = threading.Lock(), [0], [0]
+    original = Rollout.run
+
+    def counted(self):
+        with lock:
+            running[0] += 1
+            most[0] = max(most[0], running[0])
+        original(self)
+        with lock:
+            running[0] -= 1
+
+    monkeypatch.setattr(Rollout, "run", counted)
+    planned(api)
+    code, text, _ = run_cli(api, "apply", "--plan", plan_path, concurrency=2)
+    assert code == 0 and text.count("SUCCEEDED") == 4 and most[0] == 2
+
+
 def test_signal_after_the_last_result_still_exits_130(
     api, run_cli, planned, plan_path, monkeypatch
 ):
     planned(api)
+    stop = threading.Event()
 
     def finished_then_signalled(*args):
-        os.kill(os.getpid(), signal.SIGTERM)
+        stop.set()
         return [Result(API, {}, "succeeded")]
 
     monkeypatch.setattr(cli, "run_plan", finished_then_signalled)
-    assert run_cli(api, "apply", "--plan", plan_path)[0] == 130
+    assert run_cli(api, "apply", "--plan", plan_path, stop=stop)[0] == 130
 
 
 def test_a_bug_in_one_rollout_is_reported_and_isolated(
     api, run_cli, planned, plan_path, monkeypatch
 ):
-    from shiftctl.apply import Rollout
-
     original = Rollout._check_health
 
     def broken(self, weights, context):

@@ -1,4 +1,5 @@
 import json
+import threading
 
 import pytest
 from conftest import ROOT
@@ -57,3 +58,10 @@ def test_usage_error_exits_1_not_2(api, run_cli):
     with pytest.raises(SystemExit) as err:
         run_cli(api, "plan")
     assert err.value.code == 1
+
+
+def test_signal_during_plan_exits_130_without_a_plan(api, run_cli, tmp_path):
+    stop, out = threading.Event(), tmp_path / "plan.json"
+    api.fault("GET /v1/records?", before=stop.set)
+    code, text, _ = run_cli(api, "plan", "--desired", DESIRED, "--out", str(out), stop=stop)
+    assert code == 130 and "interrupted" in text and not out.exists()

@@ -1,6 +1,5 @@
 import dataclasses
 import json
-import signal
 import threading
 from argparse import Namespace
 from http.server import ThreadingHTTPServer
@@ -123,17 +122,16 @@ def make_client(config):
 def run_cli(tmp_path, monkeypatch, capsys):
     """Run the CLI in-process against a fake API. Returns (exit code, stdout, log entries)."""
     monkeypatch.setenv("SHIFTCTL_TOKEN", "dev-token")
-    previous = {s: signal.getsignal(s) for s in (signal.SIGINT, signal.SIGTERM)}
 
-    def run(fake, *args, soak=0.01):
+    def run(fake, *args, soak=0.01, concurrency=4, stop=None):
         text = (ROOT / "shiftctl.yaml").read_text()
         text = text.replace("http://127.0.0.1:8080", fake.url)
         text = text.replace("soak_seconds: 3", f"soak_seconds: {soak}")
+        text = text.replace("concurrency: 4", f"concurrency: {concurrency}")
         (tmp_path / "shiftctl.yaml").write_text(text)
-        code = main([*args, "--config", str(tmp_path / "shiftctl.yaml")])
+        argv = [*args, "--config", str(tmp_path / "shiftctl.yaml")]
+        code = main(argv, stop or threading.Event())
         out, err = capsys.readouterr()
         return code, out, [json.loads(line) for line in err.splitlines()]
 
-    yield run
-    for signum, handler in previous.items():
-        signal.signal(signum, handler)
+    return run

@@ -132,6 +132,10 @@ I used Claude Code for this project.
    that the write was not live. A slow server can still apply it later. The same review showed this
    with a write delayed by 7 s. The weights are now marked uncertain.
 
+5. **A signal handler that could hang.** The handler called `Event.set()`. A second signal at the
+   wrong moment ran it again inside its own lock, and `apply` hung in 8 of 100 runs. The review
+   found this by sending two signals 0.2 ms apart. A thread now waits for signals instead.
+
 ## Time spent
 
 TODO(Martin): fill in.

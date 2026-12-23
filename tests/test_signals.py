@@ -25,7 +25,7 @@ def start(run_cli, tmp_path):
             [sys.executable, "-m", "shiftctl", "apply", "--plan", plan]
             + ["--config", str(tmp_path / "shiftctl.yaml")],
             cwd=ROOT,
-            env=os.environ | {"SHIFTCTL_TOKEN": "dev-token"},
+            env=os.environ | {"SHIFTCTL_TOKEN": "dev-token", "PYTHONIOENCODING": "latin-1"},
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
@@ -41,20 +41,23 @@ def wait_for(condition):
         time.sleep(0.02)
 
 
-def stop(process, signum):
+def stop(process, *signums):
     started = time.monotonic()
-    process.send_signal(signum)
+    for signum in signums:
+        process.send_signal(signum)
     out, err = process.communicate(timeout=15)
     assert "Traceback" not in err
     return out, time.monotonic() - started
 
 
-@pytest.mark.parametrize("signum", [signal.SIGINT, signal.SIGTERM])
-def test_signal_during_soak_prints_last_known_weights(api, start, signum):
+@pytest.mark.parametrize(
+    "signums", [[signal.SIGINT], [signal.SIGTERM], [signal.SIGINT, signal.SIGTERM]]
+)
+def test_signal_during_soak_prints_last_known_weights(api, start, signums):
     process = start(api, soak=60)
     wait_for(lambda: api.count("PUT") == 4)
     time.sleep(0.3)
-    out, seconds = stop(process, signum)
+    out, seconds = stop(process, *signums)
     assert process.returncode == 130 and seconds < 3
     assert out.count("INTERRUPTED") == 4
     assert "live: alpha 50 / bravo 50" in out.split(VIDEO)[1]
@@ -84,6 +87,15 @@ def test_signal_during_a_hanging_rollback_asks_for_a_person(make_api, start):
     out, _ = stop(process, signal.SIGINT)
     assert process.returncode == 130
     assert "ROLLBACK" in out and "ACTION NEEDED" in out, out
+
+
+def test_name_outside_the_terminal_encoding_does_not_hide_the_summary(api, start):
+    process = start(api, soak=0.1)
+    wait_for(lambda: api.count(f"PUT /v1/records/{VIDEO}") == 1)
+    api.drift(VIDEO, {"alpha": 100}, by="console:\u0141ukasz")
+    out, _ = process.communicate(timeout=30)
+    assert process.returncode == 2 and "console:\\u0141ukasz" in out
+    assert out.count("SUCCEEDED") == 3
 
 
 def test_closed_output_pipes_do_not_cancel_a_rollback(make_api, start):

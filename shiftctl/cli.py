@@ -168,12 +168,9 @@ def _print_plan(plan: dict) -> None:
             _print(f"\n  {title}: {', '.join(plan[title])}")
 
 
-def main(argv=None) -> int:
+def main(argv, stop: threading.Event) -> int:
     args = _parse_args(argv)
     metrics = Metrics()
-    stop = threading.Event()
-    for signum in (signal.SIGINT, signal.SIGTERM):
-        signal.signal(signum, lambda *_: stop.set())
     try:
         code = args.run(args, metrics, stop)
     except InputError as exc:
@@ -196,7 +193,23 @@ def main(argv=None) -> int:
 
 
 def entry_point() -> None:
-    code = main()
+    # A closed stdout or stderr is None in Python, and logging to it would crash the run.
+    sys.stdout = sys.stdout or open(os.devnull, "w")
+    sys.stderr = sys.stderr or open(os.devnull, "w")
+    sys.stdout.reconfigure(errors="backslashreplace")  # names may not fit the terminal encoding
+
+    # A Python signal handler interrupts the main thread anywhere, also inside the lock that
+    # stop.set() needs, and would then wait forever. A thread that waits for signals cannot.
+    signals = {signal.SIGINT, signal.SIGTERM}
+    signal.pthread_sigmask(signal.SIG_BLOCK, signals)
+    stop = threading.Event()
+
+    def watch():
+        signal.sigwait(signals)
+        stop.set()
+
+    threading.Thread(target=watch, daemon=True).start()
+    code = main(sys.argv[1:], stop)
     with contextlib.suppress(OSError):
         sys.stderr.flush()
     # A request that outlived the stop grace period must not keep the process alive.
