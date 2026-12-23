@@ -1,0 +1,196 @@
+import dataclasses
+import threading
+
+import pytest
+
+from shiftctl.api import MAX_ATTEMPTS
+from shiftctl.apply import Result, Rollout
+from shiftctl.observability import Metrics
+
+HOST = "video.streamco.example"
+START = {"alpha": 80, "bravo": 20}
+STEP_1 = {"alpha": 50, "bravo": 50}
+TARGET = {"alpha": 20, "bravo": 80}
+OTHER = {"alpha": 10, "bravo": 90}
+PUT = f"PUT /v1/records/{HOST}"
+GET = f"GET /v1/records/{HOST}"
+HEALTH = f"GET /v1/health/{HOST}"
+
+
+@pytest.fixture
+def rollout(config, make_client):
+    def run(api, stop=None, soak=0, run_id="run1", **change):
+        stop = stop or threading.Event()
+        settings = dataclasses.replace(config, soak_seconds=soak)
+        change = {
+            "hostname": HOST,
+            "version": 1,
+            "max_step": 30,
+            "start": START,
+            "steps": [STEP_1, TARGET],
+            "target": TARGET,
+        } | change
+        result = Result(change["hostname"], change["start"])
+        client = make_client(api, stop=stop)
+        Rollout(change, result, "plan1", run_id, settings, client, Metrics(), stop).run()
+        return result
+
+    return run
+
+
+def test_every_step_is_written_in_order_and_checked(api, rollout, capsys):
+    result = rollout(api)
+    assert (result.outcome, result.weights, result.writes) == ("succeeded", TARGET, 2)
+    kinds = [c for c in api.calls if c in (PUT, HEALTH)]
+    assert kinds == [PUT, HEALTH, PUT, HEALTH]
+    assert api.state.records[HOST]["updated_by"] == f"plan1:{HOST}:step-2:run1"
+    logs = capsys.readouterr().err
+    assert '"event": "write"' in logs and '"event": "health_decision"' in logs
+
+
+def test_failed_gate_rolls_back_and_stops(make_api, rollout):
+    api = make_api("degraded")
+    result = rollout(api)
+    assert result.outcome == "rolled_back" and "bravo has 8.00% 5xx" in result.detail
+    assert api.weights(HOST) == result.weights == START
+    assert api.count("PUT") == 2  # one step, one rollback
+    assert api.state.records[HOST]["updated_by"] == f"plan1:{HOST}:rollback:run1"
+
+
+def test_changed_version_is_skipped_without_a_write(api, rollout):
+    api.drift(HOST, OTHER)
+    result = rollout(api)
+    assert (result.outcome, result.weights) == ("conflict", OTHER)
+    assert api.count("PUT") == 0
+
+
+def test_same_version_with_other_weights_is_a_conflict(api, rollout):
+    api.state.records[HOST]["weights"] = OTHER
+    assert rollout(api).outcome == "conflict" and api.count("PUT") == 0
+
+
+def test_target_already_live_is_already_applied(api, rollout):
+    api.drift(HOST, TARGET | {"charlie": 0})
+    assert rollout(api).outcome == "already_applied" and api.count("PUT") == 0
+
+
+def test_edit_between_steps_is_never_overwritten(api, rollout):
+    api.fault(HEALTH, before=lambda: api.drift(HOST, OTHER))
+    result = rollout(api)
+    assert result.outcome == "conflict" and "console:operator" in result.detail
+    assert api.weights(HOST) == result.weights == OTHER
+
+
+def test_edit_during_the_last_soak_is_reported(api, rollout):
+    api.fault(HEALTH)
+    api.fault(HEALTH, before=lambda: api.drift(HOST, OTHER))
+    result = rollout(api)
+    assert (result.outcome, result.weights) == ("conflict", OTHER)
+
+
+def test_edit_before_a_rollback_is_never_overwritten(make_api, rollout):
+    api = make_api("degraded")
+    api.fault(HEALTH, before=lambda: api.drift(HOST, {"alpha": 50, "bravo": 50}))
+    result = rollout(api)
+    assert result.outcome == "needs_person" and "Not rolled back" in result.detail
+    assert api.state.records[HOST]["updated_by"] == "console:operator"
+
+
+def test_two_runs_of_one_plan_do_not_accept_each_others_writes(api, rollout):
+    # the other run writes the same step between our read and our write
+    other = f"plan1:{HOST}:step-1:run2"
+    api.fault(PUT, before=lambda: api.drift(HOST, STEP_1, by=other))
+    result = rollout(api, run_id="run1")
+    assert result.outcome == "conflict" and result.writes == 0
+
+
+def test_applied_writes_answered_with_504_still_succeed(api, rollout):
+    api.fault(PUT, 504, times=1, applied=True)
+    result = rollout(api)
+    assert (result.outcome, api.state.records[HOST]["version"]) == ("succeeded", 3)
+
+
+def test_write_that_landed_although_every_attempt_failed_continues(api, rollout):
+    api.fault(PUT, 504, times=1, applied=True)
+    api.fault(PUT, 503, times=MAX_ATTEMPTS - 1)
+    assert rollout(api).outcome == "succeeded"
+
+
+def test_first_step_never_written_leaves_the_start(api, rollout):
+    api.fault(PUT, 503, times=99)
+    result = rollout(api)
+    assert (result.outcome, result.weights, result.writes) == ("failed", START, 0)
+    assert result.weights_certain and api.count("PUT") == MAX_ATTEMPTS
+
+
+def test_later_step_never_written_rolls_back(api, rollout):
+    api.fault(PUT)
+    api.fault(PUT, 503, times=MAX_ATTEMPTS)
+    result = rollout(api)
+    assert result.outcome == "rolled_back" and api.weights(HOST) == START
+
+
+def test_failed_rollback_needs_a_person(make_api, rollout, capsys):
+    api = make_api("degraded")
+    api.fault(PUT)
+    api.fault(PUT, 503, times=99)
+    result = rollout(api)
+    assert result.outcome == "needs_person" and "ROLLBACK FAILED" in result.detail
+    assert result.weights == api.weights(HOST) == STEP_1 and result.weights_certain
+    assert '"level": "critical"' in capsys.readouterr().err
+
+
+def test_unknown_state_is_not_presented_as_known(api, rollout):
+    api.fault(GET)
+    api.fault("records/" + HOST, 503, times=99)
+    result = rollout(api)
+    assert result.outcome == "needs_person" and not result.weights_certain
+
+
+@pytest.mark.parametrize(
+    "fault", [{"status": 503, "times": 6}, {"status": 200, "body": {}}, {"status": 404}]
+)
+def test_unreadable_health_rolls_back(api, rollout, fault):
+    api.fault(HEALTH, **fault)
+    result = rollout(api)
+    assert result.outcome == "rolled_back" and "cannot read health" in result.detail
+    assert api.weights(HOST) == START
+
+
+def test_too_few_requests_continues_and_is_reported(api, rollout):
+    host = "status.streamco.example"
+    steps = [{"alpha": 50, "bravo": 50}, {"alpha": 0, "bravo": 100}]
+    result = rollout(
+        api, hostname=host, start={"alpha": 100, "bravo": 0}, steps=steps, target=steps[-1]
+    )
+    assert result.outcome == "succeeded" and result.unjudged == {"alpha", "bravo"}
+
+
+def test_unreadable_record_fails_without_a_write(api, rollout):
+    api.fault(GET, 404)
+    assert rollout(api).outcome == "failed" and api.count("PUT") == 0
+
+
+def test_stop_during_soak_leaves_weights_and_starts_no_step(api, rollout):
+    stop = threading.Event()
+    threading.Timer(0.4, stop.set).start()
+    result = rollout(api, stop=stop, soak=30)
+    assert (result.outcome, result.weights) == ("interrupted", STEP_1)
+    assert api.count("PUT") == 1
+
+
+def test_stop_during_an_ambiguous_write_reads_the_truth(api, rollout):
+    stop = threading.Event()
+    api.fault(PUT, 504, applied=True, before=stop.set)
+    result = rollout(api, stop=stop)
+    assert (result.outcome, result.weights) == ("interrupted", STEP_1)
+    assert result.weights_certain
+
+
+def test_stop_during_a_rollback_still_finishes_it(make_api, rollout):
+    api = make_api("degraded")
+    stop = threading.Event()
+    api.fault(PUT)
+    api.fault(PUT, 503, before=stop.set)
+    result = rollout(api, stop=stop)
+    assert result.outcome == "rolled_back" and api.weights(HOST) == START

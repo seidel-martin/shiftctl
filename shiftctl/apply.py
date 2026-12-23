@@ -1,8 +1,41 @@
 """Execute a reviewed plan: write a step, soak, check health, continue or roll back."""
 
-from .api import ApiError
+import threading
+import time
+from dataclasses import dataclass, field
+
+from .api import ApiError, Client, Conflict, Record, Stopped
 from .config import Config, is_int
-from .planner import Weights
+from .observability import Metrics, log
+from .planner import Weights, same_weights
+
+SUCCEEDED = "succeeded"
+ALREADY_APPLIED = "already_applied"
+CONFLICT = "conflict"  # someone else changed the record, we left their change alone
+ROLLED_BACK = "rolled_back"
+FAILED = "failed"  # the API failed before anything changed for this hostname
+NEEDS_PERSON = "needs_person"
+INTERRUPTED = "interrupted"
+
+
+@dataclass
+class Result:
+    """Outcome for one hostname. Updated while the rollout runs, so it is always current."""
+
+    hostname: str
+    weights: Weights  # last known live weights
+    outcome: str = INTERRUPTED
+    detail: str = "not started"
+    weights_certain: bool = True  # False while a write is in flight or its result is unknown
+    writes: int = 0
+    unjudged: set[str] = field(default_factory=set)
+
+    def finish(self, outcome: str, detail: str) -> None:
+        self.outcome, self.detail = outcome, detail
+
+
+class _NotWritten(Exception):
+    """A write failed, and reading the record back proved that it was not applied."""
 
 
 def judge_health(weights: Weights, health: dict, config: Config) -> tuple[list[str], list[str]]:
@@ -24,3 +57,191 @@ def judge_health(weights: Weights, health: dict, config: Config) -> tuple[list[s
                 f"limit {config.max_error_ratio:.2%}"
             )
     return failures, unjudged
+
+
+class Rollout:
+    """Moves one hostname through its steps."""
+
+    def __init__(
+        self,
+        change: dict,
+        result: Result,
+        change_prefix: str,
+        run_id: str,
+        config: Config,
+        client: Client,
+        metrics: Metrics,
+        stop: threading.Event,
+    ):
+        self._host = change["hostname"]
+        self._change = change
+        self._result = result
+        self._prefix = f"{change_prefix}:{self._host}"
+        self._run_id = run_id
+        self._config = config
+        self._client = client
+        self._metrics = metrics
+        self._stop = stop
+
+    def run(self) -> None:
+        record = self._precheck()
+        if record is None:
+            return
+        steps = self._change["steps"]
+        for number, weights in enumerate(steps, 1):
+            name = f"{number}/{len(steps)}"
+            if self._stop.is_set():
+                return self._result.finish(INTERRUPTED, f"stopped before step {name}")
+            started = time.monotonic()
+            context = self._context(f"step-{number}")
+            try:
+                record = self._write(weights, record, context)
+            except Conflict as exc:
+                return self._conflict(exc, f"at step {name}")
+            except _NotWritten as exc:
+                if self._stop.is_set():
+                    return self._result.finish(INTERRUPTED, f"stopped before step {name}")
+                if number == 1:
+                    return self._result.finish(FAILED, f"step {name} was not written: {exc}")
+                return self._rollback(record, f"step {name} was not written: {exc}")
+            except ApiError as exc:
+                return self._unknown_state(f"step {name} may or may not be live: {exc}")
+
+            if self._stop.wait(self._config.soak_seconds):
+                return self._result.finish(INTERRUPTED, f"stopped after step {name}, not checked")
+            try:
+                problem = self._check_health(weights, context)
+            except Stopped:
+                return self._result.finish(INTERRUPTED, f"stopped after step {name}, not checked")
+            self._metrics.step_duration.observe(time.monotonic() - started)
+            if problem:
+                return self._rollback(record, f"health gate failed at step {name}: {problem}")
+        self._confirm(record)
+
+    def _context(self, step: str) -> dict:
+        # The run id tells our own write from one by another run of the same plan.
+        change_id = f"{self._prefix}:{step}:{self._run_id}"
+        return {"hostname": self._host, "step": step, "change_id": change_id}
+
+    def _precheck(self) -> Record | None:
+        """Read the record. Return it only if it is still what the plan started from."""
+        try:
+            record = self._client.get_record(self._host, context={"hostname": self._host})
+        except ApiError as exc:
+            self._result.finish(FAILED, f"cannot read the record: {exc}")
+            return None
+        except Stopped:
+            return None
+        self._result.weights = record.weights
+        if same_weights(record.weights, self._change["target"]):
+            self._result.finish(ALREADY_APPLIED, "live weights already match the target")
+            return None
+        # weights are compared too, in case the API ever reuses a version number
+        if record.version != self._change["version"] or not same_weights(
+            record.weights, self._change["start"]
+        ):
+            self._result.finish(
+                CONFLICT,
+                f"planned from version {self._change['version']}, live is version "
+                f"{record.version} by {record.updated_by!r}. Make a new plan",
+            )
+            return None
+        return record
+
+    def _write(self, weights: Weights, record: Record, context: dict, ignore_stop=False) -> Record:
+        """Write and return the new record.
+
+        Raises Conflict if someone else changed the record, _NotWritten if the write is
+        known not to be live, and ApiError if nobody can tell.
+        """
+        change_id = context["change_id"]
+        self._result.weights_certain = False
+        try:
+            live = self._client.put_weights(
+                self._host,
+                weights,
+                record.etag,
+                change_id,
+                ignore_stop=ignore_stop,
+                context=context,
+            )
+        except (ApiError, Stopped) as exc:
+            log("warning", "write_result_unknown", error=str(exc), **context)
+            live = self._client.get_record(self._host, ignore_stop=True, context=context)
+            if live.version == record.version:
+                self._result.weights_certain = True
+                raise _NotWritten(str(exc) or "stopped") from exc
+            if live.updated_by != change_id or not same_weights(live.weights, weights):
+                raise Conflict(live) from exc
+        self._result.weights = live.weights
+        self._result.weights_certain = True
+        self._result.writes += 1
+        log("info", "write", weights=weights, version=live.version, **context)
+        return live
+
+    def _check_health(self, weights: Weights, context: dict) -> str | None:
+        """Return why the gate failed, or None if the rollout may continue."""
+        try:
+            health = self._client.get_health(self._host, context=context)
+            failures, unjudged = judge_health(weights, health, self._config)
+        except ApiError as exc:
+            # without health data nobody knows whether viewers are fine
+            log("error", "health_decision", decision="fail", reason=str(exc), **context)
+            return f"cannot read health: {exc}"
+        self._result.unjudged.update(unjudged)
+        log(
+            "error" if failures else "warning" if unjudged else "info",
+            "health_decision",
+            decision="fail" if failures else "pass",
+            failures=failures,
+            too_few_requests=unjudged,
+            health=health,
+            **context,
+        )
+        return "; ".join(failures) or None
+
+    def _rollback(self, record: Record, reason: str) -> None:
+        """Return to the starting weights in one write, even while stopping."""
+        start = self._change["start"]
+        context = self._context("rollback")
+        log("error", "rollback_started", reason=reason, weights=start, **context)
+        try:
+            self._write(start, record, context, ignore_stop=True)
+        except Conflict as exc:
+            self._saw_live(exc.current)
+            self._needs_person(f"{reason}. Not rolled back, because {exc}")
+        except _NotWritten as exc:
+            self._needs_person(f"{reason}. ROLLBACK FAILED: {exc}")
+        except ApiError as exc:
+            self._unknown_state(f"{reason}. ROLLBACK may or may not be live: {exc}")
+        else:
+            log("warning", "rolled_back", reason=reason, **context)
+            self._result.finish(ROLLED_BACK, reason)
+
+    def _conflict(self, conflict: Conflict, where: str) -> None:
+        self._saw_live(conflict.current)
+        log("error", "conflict", where=where, reason=str(conflict), hostname=self._host)
+        self._result.finish(CONFLICT, f"{where}, {conflict}. Their change was left alone")
+
+    def _saw_live(self, record: Record) -> None:
+        self._result.weights = record.weights
+        self._result.weights_certain = True
+
+    def _unknown_state(self, detail: str) -> None:
+        self._result.weights_certain = False
+        self._needs_person(detail)
+
+    def _needs_person(self, detail: str) -> None:
+        log("critical", "needs_person", reason=detail, hostname=self._host)
+        self._result.finish(NEEDS_PERSON, detail)
+
+    def _confirm(self, record: Record) -> None:
+        """No later write would notice an edit made during the last soak, so look once more."""
+        try:
+            live = self._client.get_record(self._host, context={"hostname": self._host})
+        except (ApiError, Stopped) as exc:
+            log("warning", "final_check_failed", error=str(exc), hostname=self._host)
+            return self._result.finish(SUCCEEDED, "all steps passed, final re-read failed")
+        if live.version != record.version:
+            return self._conflict(Conflict(live), "after the last step")
+        self._result.finish(SUCCEEDED, "all steps passed")
