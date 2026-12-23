@@ -85,7 +85,7 @@ API's 5, because other clients share that limit.
 | Someone edits the record before a rollback | Leaves their edit alone, exit 3 | Health is bad and the live weights are theirs, so a person must decide. |
 | A step cannot be written | Reads the record. Later steps: rolls back. First step: `FAILED` if the API refused it outright, exit 3 if it may still go live. Record unreadable: exit 3 | A slow server may apply the write after we looked. If our own late step blocks the rollback, it is retried from there. |
 | Someone edits during the last soak | Reads the record once more and reports a conflict | No later write would notice it. |
-| Ctrl-C, SIGTERM or a lost terminal (SIGHUP, unless run with `nohup`) | Starts nothing new and leaves weights where they are. Running requests and rollbacks get 5 s | A half-finished shift passed its last check or was about to be checked. Going back is a decision for the person who pressed Ctrl-C. |
+| Ctrl-C, SIGTERM or a lost terminal (SIGHUP, unless run with `nohup`) | Starts nothing new and leaves weights where they are. Running requests and rollbacks get 5 s. `plan` writes nothing and stops when its current request ends, at most about `timeout_seconds` later | A half-finished shift passed its last check or was about to be checked. Going back is a decision for the person who pressed Ctrl-C. |
 | Weights not read, or a write cut off | Marks them `LAST KNOWN, may be out of date` | |
 | Every hostname failed before any write | Exit 1, not 2 | Matches "a pre-check failed, no writes". |
 | Wrong command-line usage | Exit 1, not the `argparse` default 2 | 2 means rolled back or conflict. |

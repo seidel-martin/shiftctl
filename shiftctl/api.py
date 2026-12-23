@@ -17,7 +17,6 @@ from .planner import Weights
 
 MAX_ATTEMPTS = 6
 BACKOFF_BASE_SECONDS = 0.25
-BACKOFF_CAP_SECONDS = 8.0
 # The API allows about 5 requests/s across all clients. Stay below it to leave room for others.
 REQUESTS_PER_SECOND = 4.0
 
@@ -199,7 +198,7 @@ class Client:
                 raise ApiError(
                     f"{target}: {reason}{cause} after {MAX_ATTEMPTS} attempts", maybe_applied
                 )
-            backoff = random.uniform(0, min(BACKOFF_CAP_SECONDS, BACKOFF_BASE_SECONDS * 2**attempt))
+            backoff = random.uniform(0, BACKOFF_BASE_SECONDS * 2**attempt)
             if status == 429:
                 pause = _retry_after(response_headers)
                 self._limiter.pause(pause)

@@ -122,10 +122,10 @@ class Rollout:
                 if number == 1 and self._result.weights_certain:
                     return self._result.finish(FAILED, f"step {name} was refused: {exc}")
                 if number == 1:
-                    return self._unknown_state(f"step {name} may still go live: {exc}")
+                    return self._needs_person(f"step {name} may still go live: {exc}")
                 return self._rollback(record, f"step {name} was not written: {exc}")
             except ApiError as exc:
-                return self._unknown_state(f"step {name} may or may not be live: {exc}")
+                return self._needs_person(f"step {name} may or may not be live: {exc}")
 
             if self._stop.wait(self._config.soak_seconds):
                 return self._result.finish(INTERRUPTED, f"stopped after step {name}, not checked")
@@ -249,7 +249,7 @@ class Rollout:
         except _NotWritten as exc:
             self._needs_person(f"{reason}. ROLLBACK FAILED: {exc}")
         except ApiError as exc:
-            self._unknown_state(f"{reason}. ROLLBACK may or may not be live: {exc}")
+            self._needs_person(f"{reason}. ROLLBACK may or may not be live: {exc}")
         else:
             log("warning", "rolled_back", reason=reason, **context)
             self._result.finish(ROLLED_BACK, reason)
@@ -266,10 +266,6 @@ class Rollout:
     def _saw_live(self, record: Record) -> None:
         self._result.weights = record.weights
         self._result.weights_certain = True
-
-    def _unknown_state(self, detail: str) -> None:
-        self._result.weights_certain = False
-        self._needs_person(detail)
 
     def _needs_person(self, detail: str) -> None:
         log("critical", "needs_person", reason=detail, hostname=self._host)

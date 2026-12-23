@@ -1,4 +1,5 @@
 import dataclasses
+import json
 import threading
 
 import pytest
@@ -48,13 +49,17 @@ def test_every_step_is_written_in_order_and_checked(api, rollout, capsys):
     assert '"event": "write"' in logs and '"event": "health_decision"' in logs
 
 
-def test_failed_gate_rolls_back_and_stops(make_api, rollout):
+def test_failed_gate_rolls_back_and_stops(make_api, rollout, capsys):
     api = make_api("degraded")
     result = rollout(api)
     assert result.outcome == "rolled_back" and "bravo has 8.00% 5xx" in result.detail
     assert api.weights(HOST) == result.weights == START
     assert api.count("PUT") == 2  # one step, one rollback
-    assert api.state.records[HOST]["updated_by"] == f"plan1:{HOST}:rollback:run1"
+    change_id = f"plan1:{HOST}:rollback:run1"
+    assert api.state.records[HOST]["updated_by"] == change_id
+    logs = [json.loads(line) for line in capsys.readouterr().err.splitlines()]
+    events = [e["event"] for e in logs if e.get("change_id") == change_id]
+    assert events == ["rollback_started", "write", "rolled_back"]
 
 
 def test_changed_version_is_skipped_without_a_write(api, rollout):
@@ -97,10 +102,11 @@ def test_edit_during_the_last_soak_is_reported(api, rollout):
 
 def test_edit_before_a_rollback_is_never_overwritten(make_api, rollout):
     api = make_api("degraded")
-    api.fault(HEALTH, before=lambda: api.drift(HOST, {"alpha": 50, "bravo": 50}))
+    api.fault(HEALTH, before=lambda: api.drift(HOST, {"alpha": 45, "bravo": 55}))
     result = rollout(api)
     assert result.outcome == "needs_person" and "Not rolled back" in result.detail
     assert api.state.records[HOST]["updated_by"] == "console:operator"
+    assert result.weights == {"alpha": 45, "bravo": 55} and result.weights_certain
 
 
 def test_two_runs_of_one_plan_do_not_accept_each_others_writes(api, rollout):
