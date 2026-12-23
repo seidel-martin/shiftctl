@@ -7,13 +7,35 @@ import threading
 from pathlib import Path
 
 from .api import ApiError, Client, Stopped, read_token
+from .apply import (
+    ALREADY_APPLIED,
+    CONFLICT,
+    FAILED,
+    INTERRUPTED,
+    NEEDS_PERSON,
+    ROLLED_BACK,
+    SUCCEEDED,
+    WOULD_APPLY,
+    Result,
+    run_plan,
+)
 from .config import InputError, load_config, load_desired
 from .observability import Metrics, log
-from .planner import Weights, build_plan, write_plan
+from .planner import Weights, build_plan, read_plan, write_plan
 
 EXIT_OK = 0
 EXIT_INVALID = 1
 EXIT_INTERRUPTED = 130
+EXIT_BY_OUTCOME = {
+    SUCCEEDED: EXIT_OK,
+    ALREADY_APPLIED: EXIT_OK,
+    WOULD_APPLY: EXIT_OK,
+    FAILED: 2,
+    ROLLED_BACK: 2,
+    CONFLICT: 2,
+    NEEDS_PERSON: 3,
+    INTERRUPTED: EXIT_INTERRUPTED,
+}
 
 
 class _Parser(argparse.ArgumentParser):
@@ -32,7 +54,12 @@ def _parse_args(argv):
     plan.add_argument("--out", type=Path, required=True, help="plan file to write")
     plan.set_defaults(run=_plan)
 
-    for command in (plan,):
+    apply = commands.add_parser("apply", help="execute a reviewed plan")
+    apply.add_argument("--plan", type=Path, required=True, help="plan file to execute")
+    apply.add_argument("--dry-run", action="store_true", help="check the plan, write nothing")
+    apply.set_defaults(run=_apply)
+
+    for command in (plan, apply):
         command.add_argument("--config", type=Path, required=True)
         command.add_argument("--metrics-file", help="write Prometheus metrics here at the end")
     return parser.parse_args(argv)
@@ -68,6 +95,51 @@ def _plan(args, metrics: Metrics, stop: threading.Event) -> int:
     print(f"\nPlan written to {args.out}. After review, run:")
     print(f"  shiftctl apply --config {args.config} --plan {args.out}")
     return EXIT_OK
+
+
+def _apply(args, metrics: Metrics, stop: threading.Event) -> int:
+    config = load_config(args.config)
+    plan = read_plan(args.plan, config)
+    client = Client(config, read_token(config), metrics, stop)
+    if args.dry_run:
+        _print_plan(plan)
+    results = run_plan(plan, config, client, metrics, stop, args.dry_run)
+    _print_summary(plan, results, args.dry_run)
+    return exit_code(results)
+
+
+def exit_code(results: list[Result]) -> int:
+    if any(r.outcome == FAILED for r in results) and all(
+        r.outcome in (FAILED, ALREADY_APPLIED, WOULD_APPLY) for r in results
+    ):
+        return EXIT_INVALID  # a pre-check failed and nothing was written
+    return max((EXIT_BY_OUTCOME[r.outcome] for r in results), default=EXIT_OK)
+
+
+def _print_summary(plan: dict, results: list[Result], dry_run: bool) -> None:
+    print("\nDry run, nothing was written:" if dry_run else "\nResult:")
+    for result in results:
+        known = "" if result.weights_certain else "  (LAST KNOWN, may be out of date)"
+        print(f"  {result.outcome.upper():16} {result.hostname}")
+        print(f"  {'':16} live: {format_weights(result.weights)}{known}")
+        print(f"  {'':16} {result.detail}")
+        if result.unjudged:
+            print(
+                f"  {'':16} NOT VERIFIED: too few requests to judge "
+                f"{', '.join(sorted(result.unjudged))}"
+            )
+    for host in plan["unchanged"]:
+        print(f"  {'UNCHANGED':16} {host} (when planned)")
+
+    changes = {change["hostname"]: change for change in plan["changes"]}
+    urgent = [r for r in results if r.outcome == NEEDS_PERSON]
+    if urgent:
+        print("\nACTION NEEDED. shiftctl could not bring these hostnames to a safe state:")
+    for result in urgent:
+        change = changes[result.hostname]
+        print(f"  {result.hostname} (owner {change['owner']})")
+        print(f"    weights before this run: {format_weights(change['start'])}")
+        print("    Check the live record and its health, then set the weights by hand.")
 
 
 def _print_plan(plan: dict) -> None:

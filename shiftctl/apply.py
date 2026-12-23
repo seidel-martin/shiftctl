@@ -1,7 +1,10 @@
 """Execute a reviewed plan: write a step, soak, check health, continue or roll back."""
 
+import queue
+import secrets
 import threading
 import time
+import traceback
 from dataclasses import dataclass, field
 
 from .api import ApiError, Client, Conflict, Record, Stopped
@@ -16,6 +19,7 @@ ROLLED_BACK = "rolled_back"
 FAILED = "failed"  # the API failed before anything changed for this hostname
 NEEDS_PERSON = "needs_person"
 INTERRUPTED = "interrupted"
+WOULD_APPLY = "would_apply"  # dry run only
 
 
 @dataclass
@@ -82,6 +86,10 @@ class Rollout:
         self._client = client
         self._metrics = metrics
         self._stop = stop
+
+    def dry_run(self) -> None:
+        if self._precheck():
+            self._result.finish(WOULD_APPLY, "live state still matches the plan")
 
     def run(self) -> None:
         record = self._precheck()
@@ -245,3 +253,54 @@ class Rollout:
         if live.version != record.version:
             return self._conflict(Conflict(live), "after the last step")
         self._result.finish(SUCCEEDED, "all steps passed")
+
+
+def run_plan(
+    plan: dict,
+    config: Config,
+    client: Client,
+    metrics: Metrics,
+    stop: threading.Event,
+    dry_run: bool = False,
+) -> list[Result]:
+    """Run every change, up to config.concurrency hostnames at a time."""
+    run_id = secrets.token_hex(4)
+    plan_id = plan["checksum"].removeprefix("sha256:")[:12]
+    log("info", "apply_started", plan=plan_id, run=run_id, dry_run=dry_run)
+    results = []
+    pending = queue.SimpleQueue()
+    for change in plan["changes"]:
+        result = Result(change["hostname"], change["start"])
+        results.append(result)
+        rollout = Rollout(change, result, plan_id, run_id, config, client, metrics, stop)
+        pending.put((rollout, result))
+
+    def work():
+        while not stop.is_set():
+            try:
+                rollout, result = pending.get_nowait()
+            except queue.Empty:
+                return
+            try:
+                rollout.dry_run() if dry_run else rollout.run()
+            except Exception as exc:  # one hostname must never stop the others
+                log(
+                    "critical",
+                    "internal_error",
+                    hostname=result.hostname,
+                    traceback=traceback.format_exc(),
+                )
+                result.finish(NEEDS_PERSON, f"internal error: {exc!r}")
+
+    threads = [
+        threading.Thread(target=work, daemon=True)
+        for _ in range(min(config.concurrency, len(results)))
+    ]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    for result in results:
+        metrics.results.labels(result.outcome).inc()
+        log("info", "hostname_result", **vars(result) | {"unjudged": sorted(result.unjudged)})
+    return results
