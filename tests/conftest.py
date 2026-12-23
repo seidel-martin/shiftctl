@@ -53,6 +53,8 @@ class FakeApi:
             scenario=scenario, error_rate=0, rate=1e6, max_latency_ms=20, seed=1, quiet=True
         )
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), FaultyHandler)
+        # clients that exit mid-request are expected here, and tests parse stderr as JSON
+        self.server.handle_error = lambda *_: None
         self.server.state = self.state = mock.State(args)
         self.server.faults = []
         self.calls = self.server.calls = []
@@ -110,9 +112,9 @@ def api(make_api):
 
 @pytest.fixture
 def make_client(config):
-    def make(fake, stop=None, rate=1000, token="dev-token", timeout=2):
+    def make(fake, stop=None, token="dev-token", timeout=2):
         settings = dataclasses.replace(config, base_url=fake.url, timeout_seconds=timeout)
-        return api_module.Client(settings, token, Metrics(), stop or threading.Event(), rate)
+        return api_module.Client(settings, token, Metrics(), stop or threading.Event())
 
     return make
 

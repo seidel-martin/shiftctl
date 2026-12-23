@@ -83,7 +83,7 @@ API's 5, because other clients share that limit.
 | Rollback | One write, ignoring `max_step` | Viewers are seeing errors. Reverse steps would keep them there for several more soaks. The cost: the starting CDNs get the traffic back at once. |
 | Rollback fails | Exit 3 and an `ACTION NEEDED` block with owner and starting weights | |
 | Someone edits the record before a rollback | Leaves their edit alone, exit 3 | Health is bad and the live weights are theirs, so a person must decide. |
-| A step cannot be written | Reads the record. Known state: rolls back, or reports `FAILED` if nothing had changed. Unknown state: exit 3 | |
+| A step cannot be written | Reads the record. Still unchanged: rolls back, or reports `FAILED` at the first step, marked `LAST KNOWN`. Unreadable: exit 3 | A slow server may apply the write after we looked. If our own late step blocks the rollback, it is retried from there. |
 | Someone edits during the last soak | Reads the record once more and reports a conflict | No later write would notice it. |
 | Ctrl-C or SIGTERM | Starts nothing new and leaves weights where they are. Running requests and rollbacks get 5 s | A half-finished shift passed its last check or was about to be checked. Going back is a decision for the person who pressed Ctrl-C. |
 | A signal cuts off a write | Marks the weights `LAST KNOWN, may be out of date` | |
@@ -124,6 +124,13 @@ I used Claude Code for this project.
 2. **A setting that ignored changes.** The request rate was a default argument,
    `requests_per_second=REQUESTS_PER_SECOND`. Python evaluates that once, at import, so tests that
    lowered the limit changed nothing. It is now read when the client is created.
+
+3. **A lost log reader cancelled rollbacks.** `log()` let `BrokenPipeError` escape, which killed the
+   rollout thread just before its rollback write. `apply 2>&1 | tee run.log` plus Ctrl-C is enough.
+   A separate AI review found it by closing stderr during a run. Output errors are now ignored.
+4. **Too much trust in one read.** After a failed write, an unchanged record was reported as proof
+   that the write was not live. A slow server can still apply it later. The same review showed this
+   with a write delayed by 7 s. The weights are now marked uncertain.
 
 ## Time spent
 

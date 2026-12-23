@@ -7,7 +7,7 @@ import time
 import traceback
 from dataclasses import dataclass, field, replace
 
-from .api import ApiError, Client, Conflict, Record, Stopped
+from .api import ApiError, Client, Record, Stopped
 from .config import Config, is_int
 from .observability import Metrics, log
 from .planner import Weights, same_weights
@@ -41,8 +41,16 @@ class Result:
         self.outcome, self.detail = outcome, detail
 
 
+class Conflict(Exception):
+    """Someone else changed the record. `current` is what is live now."""
+
+    def __init__(self, current: Record):
+        super().__init__(f"record is now version {current.version} by {current.updated_by!r}")
+        self.current = current
+
+
 class _NotWritten(Exception):
-    """A write failed, and reading the record back proved that it was not applied."""
+    """A write failed, and the record read back afterwards was unchanged."""
 
 
 def judge_health(weights: Weights, health: dict, config: Config) -> tuple[list[str], list[str]]:
@@ -162,27 +170,31 @@ class Rollout:
     def _write(self, weights: Weights, record: Record, context: dict, ignore_stop=False) -> Record:
         """Write and return the new record.
 
-        Raises Conflict if someone else changed the record, _NotWritten if the write is
-        known not to be live, and ApiError if nobody can tell.
+        Raises Conflict if someone else changed the record, _NotWritten if the record is
+        still unchanged, and ApiError if the record cannot be read.
         """
-        change_id = context["change_id"]
         self._result.weights_certain = False
         try:
             live = self._client.put_weights(
                 self._host,
                 weights,
                 record.etag,
-                change_id,
+                context["change_id"],
                 ignore_stop=ignore_stop,
                 context=context,
             )
         except (ApiError, Stopped) as exc:
-            log("warning", "write_result_unknown", error=str(exc), **context)
+            if isinstance(exc, Stopped) and not exc.sent:
+                self._result.weights_certain = True
+                raise _NotWritten(str(exc)) from exc
+            # Even a 412 can come from our own write, if an earlier attempt was applied but
+            # answered with an error. The change id tells, as it is unique to this run and step.
+            log("warning", "write_not_confirmed", error=str(exc), **context)
             live = self._client.get_record(self._host, ignore_stop=True, context=context)
             if live.version == record.version:
-                self._result.weights_certain = True
-                raise _NotWritten(str(exc) or "stopped") from exc
-            if live.updated_by != change_id or not same_weights(live.weights, weights):
+                # weights_certain stays False: the server may still be working on the write
+                raise _NotWritten(str(exc)) from exc
+            if live.updated_by != context["change_id"] or not same_weights(live.weights, weights):
                 raise Conflict(live) from exc
         self._result.weights = live.weights
         self._result.weights_certain = True
@@ -219,7 +231,13 @@ class Rollout:
         # stands only if a signal cuts the rollback off
         self._result.finish(NEEDS_PERSON, f"{reason}. ROLLBACK DID NOT FINISH")
         try:
-            self._write(start, record, context, ignore_stop=True)
+            try:
+                self._write(start, record, context, ignore_stop=True)
+            except Conflict as exc:
+                if not self._is_our_step(exc.current):
+                    raise
+                # a step we gave up on was applied after all, so roll back from there
+                self._write(start, exc.current, context, ignore_stop=True)
         except Conflict as exc:
             self._saw_live(exc.current)
             self._needs_person(f"{reason}. Not rolled back, because {exc}")
@@ -230,6 +248,10 @@ class Rollout:
         else:
             log("warning", "rolled_back", reason=reason, **context)
             self._result.finish(ROLLED_BACK, reason)
+
+    def _is_our_step(self, record: Record) -> bool:
+        steps = range(1, len(self._change["steps"]) + 1)
+        return record.updated_by in {self._context(f"step-{n}")["change_id"] for n in steps}
 
     def _conflict(self, conflict: Conflict, where: str) -> None:
         self._saw_live(conflict.current)

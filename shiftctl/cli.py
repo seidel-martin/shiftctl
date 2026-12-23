@@ -97,7 +97,7 @@ def _plan(args, metrics: Metrics, stop: threading.Event) -> int:
         raise InputError(*problems)
     plan = build_plan(policies, live, config)
     if stop.is_set():
-        raise Stopped
+        raise Stopped(sent=True)
     write_plan(plan, args.out)
     _print_plan(plan)
     _print(f"\nPlan written to {args.out}. After review, run:")

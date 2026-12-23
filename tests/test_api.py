@@ -3,11 +3,11 @@ import time
 
 import pytest
 
-from shiftctl.api import MAX_ATTEMPTS, ApiError, Conflict, Stopped, read_token
+from shiftctl import api as api_module
+from shiftctl.api import MAX_ATTEMPTS, ApiError, Stopped, read_token
 from shiftctl.config import InputError
 
 HOST = "api.streamco.example"
-HALF = {"alpha": 50, "bravo": 50}
 
 
 def samples(client, counter):
@@ -57,7 +57,7 @@ def test_5xx_is_retried_up_to_the_limit(api, make_client):
     assert len(api.calls) == MAX_ATTEMPTS
 
 
-@pytest.mark.parametrize("status", [302, 401, 404, 422])
+@pytest.mark.parametrize("status", [302, 401, 404, 412, 422])
 def test_other_statuses_are_not_retried_or_followed(api, make_client, status):
     api.fault("GET", status, headers={"Location": "/v1/health/" + HOST})
     with pytest.raises(ApiError, match=f"HTTP {status}"):
@@ -96,8 +96,9 @@ def test_connection_error_is_an_api_error(api, make_client):
         make_client(api).get_record(HOST)
 
 
-def test_requests_from_all_threads_share_one_rate(api, make_client):
-    client = make_client(api, rate=20)
+def test_requests_from_all_threads_share_one_rate(api, make_client, monkeypatch):
+    monkeypatch.setattr(api_module, "REQUESTS_PER_SECOND", 20)
+    client = make_client(api)
     started = time.monotonic()
     threads = [threading.Thread(target=client.get_record, args=(HOST,)) for _ in range(9)]
     for thread in threads:
@@ -105,29 +106,6 @@ def test_requests_from_all_threads_share_one_rate(api, make_client):
     for thread in threads:
         thread.join()
     assert time.monotonic() - started >= 8 / 20
-
-
-def test_write_applied_but_answered_with_an_error_counts_as_written(api, make_client):
-    api.fault("PUT", 504, applied=True)
-    record = make_client(api).put_weights(HOST, HALF, '"1"', "change-1")
-    assert record.version == 2 and api.weights(HOST) == HALF
-    assert api.count("PUT") == 2
-
-
-def test_someone_elses_write_is_a_conflict_even_with_the_same_weights(api, make_client):
-    api.drift(HOST, HALF)
-    with pytest.raises(Conflict) as err:
-        make_client(api).put_weights(HOST, HALF, '"1"', "change-1")
-    assert err.value.current.updated_by == "console:operator"
-    assert api.state.records[HOST]["version"] == 2
-
-
-def test_edit_after_our_ambiguous_write_is_a_conflict(api, make_client):
-    api.fault("PUT", 504, applied=True)
-    api.fault("PUT", before=lambda: api.drift(HOST, {"alpha": 100}))
-    with pytest.raises(Conflict):
-        make_client(api).put_weights(HOST, HALF, '"1"', "change-1")
-    assert api.weights(HOST) == {"alpha": 100}
 
 
 @pytest.mark.parametrize("body", [[], {"cdns": None}, {}])

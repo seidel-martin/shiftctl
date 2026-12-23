@@ -13,7 +13,7 @@ from urllib.parse import quote, urlencode
 
 from .config import Config, InputError, is_int, weight_problems
 from .observability import Metrics, log
-from .planner import Weights, same_weights
+from .planner import Weights
 
 MAX_ATTEMPTS = 6
 BACKOFF_BASE_SECONDS = 0.25
@@ -27,16 +27,12 @@ class ApiError(Exception):
     """A request failed for good. A failed write may still have been applied."""
 
 
-class Conflict(Exception):
-    """Someone else changed the record. `current` is what is live now."""
-
-    def __init__(self, current: "Record"):
-        super().__init__(f"record is now version {current.version} by {current.updated_by!r}")
-        self.current = current
-
-
 class Stopped(Exception):
-    """A signal arrived while waiting to send a request."""
+    """A signal arrived while waiting. `sent` tells if any attempt had gone out before."""
+
+    def __init__(self, sent: bool):
+        super().__init__("stopped by a signal")
+        self.sent = sent
 
 
 @dataclass(frozen=True)
@@ -92,14 +88,13 @@ class Client:
         token: str,
         metrics: Metrics,
         stop: threading.Event,
-        requests_per_second: float | None = None,
     ):
         self._base_url = config.base_url
         self._timeout = config.timeout_seconds
         self._token = token
         self._metrics = metrics
         self._stop = stop
-        self._limiter = _RateLimiter(requests_per_second or REQUESTS_PER_SECOND)
+        self._limiter = _RateLimiter(REQUESTS_PER_SECOND)
         self._opener = urllib.request.build_opener(_NoRedirect)
 
     def list_records(self) -> dict[str, dict]:
@@ -107,7 +102,7 @@ class Client:
         records, cursor, seen = {}, None, set()
         while True:
             query = {"limit": 100} | ({} if cursor is None else {"cursor": cursor})
-            _, _, page = self._request("GET", f"/v1/records?{urlencode(query)}")
+            _, page = self._request("GET", f"/v1/records?{urlencode(query)}")
             try:
                 records |= {item["hostname"]: item for item in page["items"]}
                 cursor = page["next_cursor"]
@@ -120,7 +115,7 @@ class Client:
             seen.add(cursor)
 
     def get_record(self, hostname: str, *, ignore_stop=False, context=None) -> Record:
-        status, headers, body = self._request(
+        headers, body = self._request(
             "GET", f"/v1/records/{quote(hostname)}", ignore_stop=ignore_stop, context=context
         )
         return _parse_record(headers, body)
@@ -135,8 +130,9 @@ class Client:
         ignore_stop=False,
         context=None,
     ) -> Record:
-        """Write weights if the record still matches etag. Raises Conflict if it does not."""
-        status, headers, body = self._request(
+        """Write weights if the record still matches etag. After an ApiError, even a 412, the
+        write may be live: an earlier attempt can be applied although its response failed."""
+        headers, body = self._request(
             "PUT",
             f"/v1/records/{quote(hostname)}",
             body={"weights": weights, "change_id": change_id},
@@ -144,32 +140,24 @@ class Client:
             ignore_stop=ignore_stop,
             context=context,
         )
-        if status != 412:
-            return _parse_record(headers, body)
-        # An earlier attempt may have been applied although its response was an error. Then
-        # this 412 is caused by our own write, and change_id is unique to this run and step.
-        current = self.get_record(hostname, ignore_stop=ignore_stop, context=context)
-        if current.updated_by == change_id and same_weights(current.weights, weights):
-            log("info", "write_confirmed_after_error", version=current.version, **(context or {}))
-            return current
-        raise Conflict(current)
+        return _parse_record(headers, body)
 
     def get_health(self, hostname: str, *, context=None) -> dict:
-        _, _, body = self._request("GET", f"/v1/health/{quote(hostname)}", context=context)
+        _, body = self._request("GET", f"/v1/health/{quote(hostname)}", context=context)
         if not isinstance(body, dict) or not isinstance(body.get("cdns"), dict):
             raise ApiError("malformed health response")
         return body["cdns"]
 
-    def _wait(self, seconds: float, ignore_stop: bool) -> None:
+    def _wait(self, seconds: float, ignore_stop: bool, sent: bool) -> None:
         if ignore_stop:
             time.sleep(seconds)
         elif self._stop.wait(seconds):
-            raise Stopped
+            raise Stopped(sent)
 
     def _request(
         self, method, path, body=None, headers=None, ignore_stop=False, context=None
-    ) -> tuple[int, http.client.HTTPMessage, object]:
-        """Return (status, headers, JSON body) for a 2xx or 412, else raise ApiError."""
+    ) -> tuple[http.client.HTTPMessage, object]:
+        """Return (headers, JSON body) of a 2xx response, else raise ApiError."""
         headers = {"Authorization": f"Bearer {self._token}", **(headers or {})}
         data = None
         if body is not None:
@@ -180,15 +168,15 @@ class Client:
         )
         target = f"{method} {path.partition('?')[0]}"
         for attempt in range(1, MAX_ATTEMPTS + 1):
-            self._wait(0, ignore_stop)
+            self._wait(0, ignore_stop, attempt > 1)
             while delay := self._limiter.try_acquire():
-                self._wait(delay, ignore_stop)
+                self._wait(delay, ignore_stop, attempt > 1)
             status, response_headers, payload = self._send(request)
             self._metrics.api_requests.labels(method, str(status)).inc()
 
-            if status == 412 or (isinstance(status, int) and 200 <= status < 300):
+            if isinstance(status, int) and 200 <= status < 300:
                 try:
-                    return status, response_headers, json.loads(payload)
+                    return response_headers, json.loads(payload)
                 except ValueError:
                     reason = "invalid_json"
             elif status == 429:
@@ -218,7 +206,7 @@ class Client:
                 delay_seconds=round(backoff, 3),
                 **(context or {}),
             )
-            self._wait(backoff, ignore_stop)
+            self._wait(backoff, ignore_stop, True)
         raise AssertionError("unreachable")
 
     def _send(self, request):

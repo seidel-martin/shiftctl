@@ -120,7 +120,8 @@ def test_first_step_never_written_leaves_the_start(api, rollout):
     api.fault(PUT, 503, times=99)
     result = rollout(api)
     assert (result.outcome, result.weights, result.writes) == ("failed", START, 0)
-    assert result.weights_certain and api.count("PUT") == MAX_ATTEMPTS
+    # one of those attempts could still be applied later
+    assert not result.weights_certain and api.count("PUT") == MAX_ATTEMPTS
 
 
 def test_later_step_never_written_rolls_back(api, rollout):
@@ -136,7 +137,7 @@ def test_failed_rollback_needs_a_person(make_api, rollout, capsys):
     api.fault(PUT, 503, times=99)
     result = rollout(api)
     assert result.outcome == "needs_person" and "ROLLBACK FAILED" in result.detail
-    assert result.weights == api.weights(HOST) == STEP_1 and result.weights_certain
+    assert result.weights == api.weights(HOST) == STEP_1 and not result.weights_certain
     assert '"level": "critical"' in capsys.readouterr().err
 
 
@@ -194,3 +195,26 @@ def test_stop_during_a_rollback_still_finishes_it(make_api, rollout):
     api.fault(PUT, 503, before=stop.set)
     result = rollout(api, stop=stop)
     assert result.outcome == "rolled_back" and api.weights(HOST) == START
+
+
+def test_our_own_step_landing_late_does_not_block_the_rollback(api, rollout):
+    late = f"plan1:{HOST}:step-2:run1"
+    api.fault(PUT)
+    api.fault(PUT, 504, times=MAX_ATTEMPTS)
+    api.fault(PUT, before=lambda: api.drift(HOST, TARGET, by=late))
+    result = rollout(api)
+    assert result.outcome == "rolled_back" and api.weights(HOST) == START
+
+
+def test_stop_before_a_write_is_sent_leaves_no_doubt(api, rollout):
+    stop = threading.Event()
+    api.fault(GET, before=stop.set)
+    result = rollout(api, stop=stop)
+    assert result.outcome == "interrupted" and result.weights_certain
+
+
+def test_edit_after_our_ambiguous_write_is_a_conflict(api, rollout):
+    api.fault(PUT, 504, applied=True)
+    api.fault(PUT, before=lambda: api.drift(HOST, OTHER))
+    result = rollout(api)
+    assert result.outcome == "conflict" and api.weights(HOST) == OTHER
