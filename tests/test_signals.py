@@ -83,3 +83,14 @@ def test_signal_during_a_hanging_rollback_asks_for_a_person(make_api, start):
     out, _ = stop(process, signal.SIGINT)
     assert process.returncode == 130
     assert "ROLLBACK" in out and "ACTION NEEDED" in out
+
+
+def test_closed_output_pipes_do_not_cancel_a_rollback(make_api, start):
+    # `apply 2>&1 | tee run.log` loses its reader when Ctrl-C kills tee
+    api = make_api("degraded")
+    process = start(api, soak=1)
+    wait_for(lambda: api.count(f"PUT /v1/records/{VIDEO}") == 1)
+    process.stderr.close()
+    process.stdout.close()
+    assert process.wait(timeout=20) == 2
+    assert api.weights(VIDEO) == {"alpha": 80, "bravo": 20}

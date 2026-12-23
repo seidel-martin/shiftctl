@@ -1,5 +1,6 @@
 """Structured JSON logs on stderr, and Prometheus metrics for one run."""
 
+import contextlib
 import json
 import sys
 from datetime import UTC, datetime
@@ -19,7 +20,8 @@ def log(level: str, event: str, **fields) -> None:
     entry = {"ts": datetime.now(UTC).isoformat(timespec="milliseconds"), "level": level}
     entry |= {"event": event, **fields}
     # one write call per line, so lines from parallel hostnames do not mix
-    sys.stderr.write(json.dumps(entry, default=str) + "\n")
+    with contextlib.suppress(OSError):  # a closed pipe or full disk must not stop a rollback
+        sys.stderr.write(json.dumps(entry, default=str) + "\n")
 
 
 class Metrics:

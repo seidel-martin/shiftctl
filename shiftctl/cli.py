@@ -1,6 +1,7 @@
 """Command line: arguments, signals, readable output and exit codes."""
 
 import argparse
+import contextlib
 import os
 import signal
 import sys
@@ -66,6 +67,12 @@ def _parse_args(argv):
     return parser.parse_args(argv)
 
 
+def _print(text: str) -> None:
+    """Print, and carry on if stdout is gone, so the exit code and metrics stay right."""
+    with contextlib.suppress(OSError):
+        print(text, flush=True)
+
+
 def format_weights(weights: Weights) -> str:
     return " / ".join(f"{cdn} {weight}" for cdn, weight in sorted(weights.items()))
 
@@ -93,8 +100,8 @@ def _plan(args, metrics: Metrics, stop: threading.Event) -> int:
         raise Stopped
     write_plan(plan, args.out)
     _print_plan(plan)
-    print(f"\nPlan written to {args.out}. After review, run:")
-    print(f"  shiftctl apply --config {args.config} --plan {args.out}")
+    _print(f"\nPlan written to {args.out}. After review, run:")
+    _print(f"  shiftctl apply --config {args.config} --plan {args.out}")
     return EXIT_OK
 
 
@@ -118,47 +125,47 @@ def exit_code(results: list[Result]) -> int:
 
 
 def _print_summary(plan: dict, results: list[Result], dry_run: bool) -> None:
-    print("\nDry run, nothing was written:" if dry_run else "\nResult:")
+    _print("\nDry run, nothing was written:" if dry_run else "\nResult:")
     for result in results:
         known = "" if result.weights_certain else "  (LAST KNOWN, may be out of date)"
-        print(f"  {result.outcome.upper():16} {result.hostname}")
-        print(f"  {'':16} live: {format_weights(result.weights)}{known}")
-        print(f"  {'':16} {result.detail}")
+        _print(f"  {result.outcome.upper():16} {result.hostname}")
+        _print(f"  {'':16} live: {format_weights(result.weights)}{known}")
+        _print(f"  {'':16} {result.detail}")
         if result.unjudged:
-            print(
+            _print(
                 f"  {'':16} NOT VERIFIED: too few requests to judge "
                 f"{', '.join(sorted(result.unjudged))}"
             )
     for host in plan["unchanged"]:
-        print(f"  {'UNCHANGED':16} {host} (when planned)")
+        _print(f"  {'UNCHANGED':16} {host} (when planned)")
 
     changes = {change["hostname"]: change for change in plan["changes"]}
     urgent = [r for r in results if r.outcome == NEEDS_PERSON]
     if urgent:
-        print("\nACTION NEEDED. shiftctl could not bring these hostnames to a safe state:")
+        _print("\nACTION NEEDED. shiftctl could not bring these hostnames to a safe state:")
     for result in urgent:
         change = changes[result.hostname]
-        print(f"  {result.hostname} (owner {change['owner']})")
-        print(f"    weights before this run: {format_weights(change['start'])}")
-        print("    Check the live record and its health, then set the weights by hand.")
+        _print(f"  {result.hostname} (owner {change['owner']})")
+        _print(f"    weights before this run: {format_weights(change['start'])}")
+        _print("    Check the live record and its health, then set the weights by hand.")
 
 
 def _print_plan(plan: dict) -> None:
-    print(
+    _print(
         f"Plan for {plan['api_base_url']}: {len(plan['changes'])} to change, "
         f"{len(plan['unchanged'])} unchanged, {len(plan['unmanaged'])} unmanaged"
     )
     for change in plan["changes"]:
-        print(
+        _print(
             f"\n  {change['hostname']}  ({change['owner']}, live version {change['version']}, "
             f"max step {change['max_step']})"
         )
-        print(f"    now     {format_weights(change['start'])}")
+        _print(f"    now     {format_weights(change['start'])}")
         for number, step in enumerate(change["steps"], 1):
-            print(f"    step {number}  {format_weights(step)}")
+            _print(f"    step {number}  {format_weights(step)}")
     for title in ("unchanged", "unmanaged"):
         if plan[title]:
-            print(f"\n  {title}: {', '.join(plan[title])}")
+            _print(f"\n  {title}: {', '.join(plan[title])}")
 
 
 def main(argv=None) -> int:
@@ -172,12 +179,12 @@ def main(argv=None) -> int:
     except InputError as exc:
         for problem in exc.problems:
             log("error", "invalid_input", problem=problem)
-        print(f"{args.command} failed, nothing was changed. {len(exc.problems)} problem(s):")
+        _print(f"{args.command} failed, nothing was changed. {len(exc.problems)} problem(s):")
         for problem in exc.problems:
-            print(f"  - {problem}")
+            _print(f"  - {problem}")
         code = EXIT_INVALID
     except Stopped:
-        print(f"{args.command} was interrupted, nothing was changed.")
+        _print(f"{args.command} was interrupted, nothing was changed.")
         code = EXIT_INTERRUPTED
     if args.metrics_file:
         try:
@@ -190,7 +197,7 @@ def main(argv=None) -> int:
 
 def entry_point() -> None:
     code = main()
-    sys.stdout.flush()
-    sys.stderr.flush()
+    with contextlib.suppress(OSError):
+        sys.stderr.flush()
     # A request that outlived the stop grace period must not keep the process alive.
     os._exit(code)
