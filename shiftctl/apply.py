@@ -35,7 +35,7 @@ class Result:
     detail: str = "not started"
     weights_certain: bool = False  # True only if read, with no write that may still land
     writes: int = 0
-    unjudged: set[str] = field(default_factory=set)
+    unjudged: set[str] = field(default_factory=set)  # too few requests at the last check
 
     def finish(self, outcome: str, detail: str) -> None:
         self.outcome, self.detail = outcome, detail
@@ -119,7 +119,8 @@ class Rollout:
                 return self._conflict(exc, f"at step {name}")
             except _NotWritten as exc:
                 if self._stop.is_set():
-                    return self._result.finish(INTERRUPTED, f"stopped before step {name}")
+                    doubt = "" if self._result.weights_certain else ", which may still go live"
+                    return self._result.finish(INTERRUPTED, f"stopped before step {name}{doubt}")
                 if number == 1 and self._result.weights_certain:
                     return self._result.finish(FAILED, f"step {name} was refused: {exc}")
                 if number == 1:
@@ -215,7 +216,7 @@ class Rollout:
             # without health data nobody knows whether viewers are fine
             log("error", "health_decision", decision="fail", reason=str(exc), **context)
             return f"cannot read health: {exc}"
-        self._result.unjudged.update(unjudged)
+        self._result.unjudged = set(unjudged)
         log(
             "error" if failures else "warning" if unjudged else "info",
             "health_decision",

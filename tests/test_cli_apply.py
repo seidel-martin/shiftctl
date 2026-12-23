@@ -1,9 +1,12 @@
 import json
+import os
+import signal
 import threading
 
 import pytest
 from conftest import ROOT
 
+from shiftctl import cli
 from shiftctl.apply import Result
 from shiftctl.cli import exit_code
 
@@ -32,7 +35,7 @@ def test_happy_path_then_again(api, run_cli, planned, plan_path, tmp_path):
     assert code == 0 and text.count("SUCCEEDED") == 4
     assert api.weights(WEB) == {"alpha": 50, "bravo": 50, "charlie": 0}
     assert api.weights("legacy.streamco.example") == {"alpha": 100}
-    assert "NOT VERIFIED: too few requests to judge alpha, bravo" in text
+    assert "NOT VERIFIED: too few requests to judge bravo" in text
     assert 'shiftctl_hostname_results_total{outcome="succeeded"} 4.0' in metrics.read_text()
     writes = [e for e in logs if e["event"] == "write"]
     assert len(writes) == 8
@@ -101,6 +104,19 @@ def test_hostnames_run_in_parallel_up_to_the_limit(api, run_cli, planned, plan_p
         api.fault(f"PUT /v1/records/{host}", before=together.wait)
     assert run_cli(api, "apply", "--plan", plan_path)[0] == 0  # a broken barrier drops requests
     assert not together.broken
+
+
+def test_signal_after_the_last_result_still_exits_130(
+    api, run_cli, planned, plan_path, monkeypatch
+):
+    planned(api)
+
+    def finished_then_signalled(*args):
+        os.kill(os.getpid(), signal.SIGTERM)
+        return [Result(API, {}, "succeeded")]
+
+    monkeypatch.setattr(cli, "run_plan", finished_then_signalled)
+    assert run_cli(api, "apply", "--plan", plan_path)[0] == 130
 
 
 def test_a_bug_in_one_rollout_is_reported_and_isolated(

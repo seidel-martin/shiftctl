@@ -179,7 +179,7 @@ def test_too_few_requests_continues_and_is_reported(api, rollout):
     result = rollout(
         api, hostname=host, start={"alpha": 100, "bravo": 0}, steps=steps, target=steps[-1]
     )
-    assert result.outcome == "succeeded" and result.unjudged == {"alpha", "bravo"}
+    assert result.outcome == "succeeded" and result.unjudged == {"bravo"}
 
 
 def test_unreadable_record_fails_without_a_write(api, rollout):
@@ -203,6 +203,21 @@ def test_stop_during_an_ambiguous_write_reads_the_truth(api, rollout):
     result = rollout(api, stop=stop)
     assert (result.outcome, result.weights) == ("interrupted", STEP_1)
     assert result.weights_certain
+
+
+def test_stop_after_an_unconfirmed_write_warns_that_it_may_land(api, rollout):
+    stop = threading.Event()
+    api.fault(PUT, 504, before=stop.set)
+    result = rollout(api, stop=stop)
+    assert result.outcome == "interrupted" and "may still go live" in result.detail
+    assert not result.weights_certain
+
+
+def test_cdn_judged_healthy_later_is_no_longer_unverified(api, rollout):
+    few = {"alpha": {"requests": 9000, "errors_5xx": 0}, "bravo": {"requests": 5, "errors_5xx": 0}}
+    api.fault(HEALTH, 200, body={"cdns": few})
+    result = rollout(api)
+    assert result.outcome == "succeeded" and result.unjudged == set()
 
 
 def test_stop_during_a_rollback_still_finishes_it(make_api, rollout):
