@@ -71,7 +71,7 @@ run part matters: without it, two people applying the same plan would each accep
 
 **Retries.** At most 6 attempts per request, for 429, 5xx, timeouts, connection errors and invalid
 JSON. The delay is random between 0 and 0.5 s at first, doubling each time up to 8 s. A 429 holds
-back all threads for `Retry-After`. All threads share a limit of 4 requests per second, below the
+back all threads for the whole `Retry-After` period. All threads share a limit of 4 requests per second, below the
 API's 5, because other clients share that limit.
 
 ## Decisions
@@ -83,10 +83,10 @@ API's 5, because other clients share that limit.
 | Rollback | One write, ignoring `max_step` | Viewers are seeing errors. Reverse steps would keep them there for several more soaks. The cost: the starting CDNs get the traffic back at once. |
 | Rollback fails | Exit 3 and an `ACTION NEEDED` block with owner and starting weights | |
 | Someone edits the record before a rollback | Leaves their edit alone, exit 3 | Health is bad and the live weights are theirs, so a person must decide. |
-| A step cannot be written | Reads the record. Still unchanged: rolls back, or reports `FAILED` at the first step, marked `LAST KNOWN`. Unreadable: exit 3 | A slow server may apply the write after we looked. If our own late step blocks the rollback, it is retried from there. |
+| A step cannot be written | Reads the record. Later steps: rolls back. First step: `FAILED` if the API refused it outright, exit 3 if it may still go live. Record unreadable: exit 3 | A slow server may apply the write after we looked. If our own late step blocks the rollback, it is retried from there. |
 | Someone edits during the last soak | Reads the record once more and reports a conflict | No later write would notice it. |
 | Ctrl-C or SIGTERM | Starts nothing new and leaves weights where they are. Running requests and rollbacks get 5 s | A half-finished shift passed its last check or was about to be checked. Going back is a decision for the person who pressed Ctrl-C. |
-| A signal cuts off a write | Marks the weights `LAST KNOWN, may be out of date` | |
+| Weights not read, or a write cut off | Marks them `LAST KNOWN, may be out of date` | |
 | Every hostname failed before any write | Exit 1, not 2 | Matches "a pre-check failed, no writes". |
 | Wrong command-line usage | Exit 1, not the `argparse` default 2 | 2 means rolled back or conflict. |
 | Unknown or duplicate keys in desired state | Rejected | `max_steps: 5` would otherwise silently mean 25. |

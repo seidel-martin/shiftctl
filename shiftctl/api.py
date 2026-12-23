@@ -18,21 +18,24 @@ from .planner import Weights
 MAX_ATTEMPTS = 6
 BACKOFF_BASE_SECONDS = 0.25
 BACKOFF_CAP_SECONDS = 8.0
-RETRY_AFTER_CAP_SECONDS = 60.0
 # The API allows about 5 requests/s across all clients. Stay below it to leave room for others.
 REQUESTS_PER_SECOND = 4.0
 
 
 class ApiError(Exception):
-    """A request failed for good. A failed write may still have been applied."""
+    """A request failed for good. `maybe_applied` is False if the API refused a write outright."""
+
+    def __init__(self, message: str, maybe_applied: bool = True):
+        super().__init__(message)
+        self.maybe_applied = maybe_applied
 
 
 class Stopped(Exception):
-    """A signal arrived while waiting. `sent` tells if any attempt had gone out before."""
+    """A signal arrived while waiting. `maybe_applied` is False if nothing had been sent yet."""
 
-    def __init__(self, sent: bool):
+    def __init__(self, maybe_applied: bool):
         super().__init__("stopped by a signal")
-        self.sent = sent
+        self.maybe_applied = maybe_applied
 
 
 @dataclass(frozen=True)
@@ -186,7 +189,7 @@ class Client:
             elif status >= 500:
                 reason = f"http_{status}"
             else:
-                raise ApiError(f"{target}: HTTP {status}")
+                raise ApiError(f"{target}: HTTP {status}", maybe_applied=attempt > 1)
 
             if attempt == MAX_ATTEMPTS:
                 raise ApiError(f"{target}: {reason} after {MAX_ATTEMPTS} attempts")
@@ -228,7 +231,7 @@ class Client:
 
 def _retry_after(headers) -> float:
     try:
-        return min(max(int(headers.get("Retry-After")), 0), RETRY_AFTER_CAP_SECONDS)
+        return max(int(headers.get("Retry-After")), 0)
     except (TypeError, ValueError):  # missing, or the HTTP date form
         return 1.0
 

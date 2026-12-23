@@ -33,7 +33,7 @@ class Result:
     weights: Weights  # last known live weights
     outcome: str = INTERRUPTED
     detail: str = "not started"
-    weights_certain: bool = True  # False while a write is in flight or its result is unknown
+    weights_certain: bool = False  # True only if read, with no write that may still land
     writes: int = 0
     unjudged: set[str] = field(default_factory=set)
 
@@ -120,8 +120,10 @@ class Rollout:
             except _NotWritten as exc:
                 if self._stop.is_set():
                     return self._result.finish(INTERRUPTED, f"stopped before step {name}")
+                if number == 1 and self._result.weights_certain:
+                    return self._result.finish(FAILED, f"step {name} was refused: {exc}")
                 if number == 1:
-                    return self._result.finish(FAILED, f"step {name} was not written: {exc}")
+                    return self._unknown_state(f"step {name} may still go live: {exc}")
                 return self._rollback(record, f"step {name} was not written: {exc}")
             except ApiError as exc:
                 return self._unknown_state(f"step {name} may or may not be live: {exc}")
@@ -151,7 +153,7 @@ class Rollout:
             return None
         except Stopped:
             return None
-        self._result.weights = record.weights
+        self._saw_live(record)
         if same_weights(record.weights, self._change["target"]):
             self._result.finish(ALREADY_APPLIED, "live weights already match the target")
             return None
@@ -184,7 +186,7 @@ class Rollout:
                 context=context,
             )
         except (ApiError, Stopped) as exc:
-            if isinstance(exc, Stopped) and not exc.sent:
+            if isinstance(exc, Stopped) and not exc.maybe_applied:
                 self._result.weights_certain = True
                 raise _NotWritten(str(exc)) from exc
             # Even a 412 can come from our own write, if an earlier attempt was applied but
@@ -192,7 +194,8 @@ class Rollout:
             log("warning", "write_not_confirmed", error=str(exc), **context)
             live = self._client.get_record(self._host, ignore_stop=True, context=context)
             if live.version == record.version:
-                # weights_certain stays False: the server may still be working on the write
+                # after a timeout or 5xx the server may still be working on the write
+                self._result.weights_certain = not exc.maybe_applied
                 raise _NotWritten(str(exc)) from exc
             if live.updated_by != context["change_id"] or not same_weights(live.weights, weights):
                 raise Conflict(live) from exc

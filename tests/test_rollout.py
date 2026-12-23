@@ -4,7 +4,7 @@ import threading
 import pytest
 
 from shiftctl.api import MAX_ATTEMPTS
-from shiftctl.apply import Result, Rollout
+from shiftctl.apply import Result, Rollout, run_plan
 from shiftctl.observability import Metrics
 
 HOST = "video.streamco.example"
@@ -116,12 +116,18 @@ def test_write_that_landed_although_every_attempt_failed_continues(api, rollout)
     assert rollout(api).outcome == "succeeded"
 
 
-def test_first_step_never_written_leaves_the_start(api, rollout):
+def test_first_step_that_may_still_land_needs_a_person(api, rollout):
     api.fault(PUT, 503, times=99)
     result = rollout(api)
-    assert (result.outcome, result.weights, result.writes) == ("failed", START, 0)
-    # one of those attempts could still be applied later
+    assert (result.outcome, result.weights, result.writes) == ("needs_person", START, 0)
     assert not result.weights_certain and api.count("PUT") == MAX_ATTEMPTS
+
+
+def test_refused_first_step_failed_for_certain(api, rollout):
+    api.fault(PUT, 403)
+    result = rollout(api)
+    assert result.outcome == "failed" and result.weights_certain
+    assert api.count("PUT") == 1
 
 
 def test_later_step_never_written_rolls_back(api, rollout):
@@ -169,7 +175,9 @@ def test_too_few_requests_continues_and_is_reported(api, rollout):
 
 def test_unreadable_record_fails_without_a_write(api, rollout):
     api.fault(GET, 404)
-    assert rollout(api).outcome == "failed" and api.count("PUT") == 0
+    result = rollout(api)
+    assert result.outcome == "failed" and api.count("PUT") == 0
+    assert not result.weights_certain  # the plan's weights, never confirmed
 
 
 def test_stop_during_soak_leaves_weights_and_starts_no_step(api, rollout):
@@ -218,3 +226,13 @@ def test_edit_after_our_ambiguous_write_is_a_conflict(api, rollout):
     api.fault(PUT, before=lambda: api.drift(HOST, OTHER))
     result = rollout(api)
     assert result.outcome == "conflict" and api.weights(HOST) == OTHER
+
+
+def test_hostname_still_queued_at_a_stop_does_not_claim_live_weights(api, config, make_client):
+    stop = threading.Event()
+    stop.set()
+    change = {"hostname": HOST, "start": START, "steps": [TARGET], "target": TARGET}
+    plan = {"checksum": "sha256:x", "changes": [change]}
+    [result] = run_plan(plan, config, make_client(api, stop=stop), Metrics(), stop)
+    assert (result.outcome, result.detail) == ("interrupted", "not started")
+    assert not result.weights_certain and api.calls == []
