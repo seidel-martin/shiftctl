@@ -123,11 +123,20 @@ def test_first_step_that_may_still_land_needs_a_person(api, rollout):
     assert not result.weights_certain and api.count("PUT") == MAX_ATTEMPTS
 
 
-def test_refused_first_step_failed_for_certain(api, rollout):
-    api.fault(PUT, 403)
+@pytest.mark.parametrize("statuses", [[403], [429, 403], [429] * MAX_ATTEMPTS])
+def test_refused_first_step_failed_for_certain(api, rollout, statuses):
+    for status in statuses:
+        api.fault(PUT, status, headers={"Retry-After": "0"})
     result = rollout(api)
     assert result.outcome == "failed" and result.weights_certain
-    assert api.count("PUT") == 1
+    assert api.count("PUT") == len(statuses)
+
+
+def test_refusal_after_an_ambiguous_attempt_is_not_certain(api, rollout):
+    api.fault(PUT, 503)
+    api.fault(PUT, 403)
+    result = rollout(api)
+    assert result.outcome == "needs_person" and not result.weights_certain
 
 
 def test_later_step_never_written_rolls_back(api, rollout):
@@ -212,6 +221,24 @@ def test_our_own_step_landing_late_does_not_block_the_rollback(api, rollout):
     api.fault(PUT, before=lambda: api.drift(HOST, TARGET, by=late))
     result = rollout(api)
     assert result.outcome == "rolled_back" and api.weights(HOST) == START
+
+
+def test_failed_rollback_after_our_late_step_shows_what_is_live(api, rollout):
+    late = f"plan1:{HOST}:step-2:run1"
+    api.fault(PUT)
+    api.fault(PUT, 504, times=MAX_ATTEMPTS)
+    api.fault(PUT, before=lambda: api.drift(HOST, TARGET, by=late))
+    api.fault(PUT, 403)
+    result = rollout(api)
+    assert result.outcome == "needs_person"
+    assert result.weights == api.weights(HOST) == TARGET
+
+
+def test_stop_before_the_first_read_says_so(api, rollout):
+    stop = threading.Event()
+    stop.set()
+    result = rollout(api, stop=stop)
+    assert (result.outcome, result.detail) == ("interrupted", "stopped before the record was read")
 
 
 def test_stop_before_a_write_is_sent_leaves_no_doubt(api, rollout):

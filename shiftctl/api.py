@@ -151,11 +151,11 @@ class Client:
             raise ApiError("malformed health response")
         return body["cdns"]
 
-    def _wait(self, seconds: float, ignore_stop: bool, sent: bool) -> None:
+    def _wait(self, seconds: float, ignore_stop: bool, maybe_applied: bool) -> None:
         if ignore_stop:
             time.sleep(seconds)
         elif self._stop.wait(seconds):
-            raise Stopped(sent)
+            raise Stopped(maybe_applied)
 
     def _request(
         self, method, path, body=None, headers=None, ignore_stop=False, context=None
@@ -170,10 +170,11 @@ class Client:
             self._base_url + path, data=data, headers=headers, method=method
         )
         target = f"{method} {path.partition('?')[0]}"
+        maybe_applied = False
         for attempt in range(1, MAX_ATTEMPTS + 1):
-            self._wait(0, ignore_stop, attempt > 1)
+            self._wait(0, ignore_stop, maybe_applied)
             while delay := self._limiter.try_acquire():
-                self._wait(delay, ignore_stop, attempt > 1)
+                self._wait(delay, ignore_stop, maybe_applied)
             status, response_headers, payload = self._send(request)
             self._metrics.api_requests.labels(method, str(status)).inc()
 
@@ -189,10 +190,12 @@ class Client:
             elif status >= 500:
                 reason = f"http_{status}"
             else:
-                raise ApiError(f"{target}: HTTP {status}", maybe_applied=attempt > 1)
+                raise ApiError(f"{target}: HTTP {status}", maybe_applied)
 
+            if status != 429:  # a rate-limited request was never processed
+                maybe_applied = True
             if attempt == MAX_ATTEMPTS:
-                raise ApiError(f"{target}: {reason} after {MAX_ATTEMPTS} attempts")
+                raise ApiError(f"{target}: {reason} after {MAX_ATTEMPTS} attempts", maybe_applied)
             backoff = random.uniform(0, min(BACKOFF_CAP_SECONDS, BACKOFF_BASE_SECONDS * 2**attempt))
             if status == 429:
                 pause = _retry_after(response_headers)
@@ -209,7 +212,7 @@ class Client:
                 delay_seconds=round(backoff, 3),
                 **(context or {}),
             )
-            self._wait(backoff, ignore_stop, True)
+            self._wait(backoff, ignore_stop, maybe_applied)
         raise AssertionError("unreachable")
 
     def _send(self, request):

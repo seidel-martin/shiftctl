@@ -152,6 +152,7 @@ class Rollout:
             self._result.finish(FAILED, f"cannot read the record: {exc}")
             return None
         except Stopped:
+            self._result.finish(INTERRUPTED, "stopped before the record was read")
             return None
         self._saw_live(record)
         if same_weights(record.weights, self._change["target"]):
@@ -240,6 +241,7 @@ class Rollout:
                 if not self._is_our_step(exc.current):
                     raise
                 # a step we gave up on was applied after all, so roll back from there
+                self._saw_live(exc.current)
                 self._write(start, exc.current, context, ignore_stop=True)
         except Conflict as exc:
             self._saw_live(exc.current)
