@@ -1,3 +1,4 @@
+import json
 import threading
 import time
 
@@ -92,7 +93,7 @@ def test_timeout_is_retried(api, make_client):
 def test_connection_error_is_an_api_error(api, make_client):
     api.server.shutdown()
     api.server.server_close()
-    with pytest.raises(ApiError, match="connection_error"):
+    with pytest.raises(ApiError, match="connection_error .*refused"):
         make_client(api).get_record(HOST)
 
 
@@ -151,3 +152,22 @@ def test_host_that_cannot_be_encoded_is_an_api_error(api, make_client):
     api.url = "http://api..example"
     with pytest.raises(ApiError, match="connection_error"):
         make_client(api).list_records()
+
+
+def test_wait_between_retries_doubles(api, make_client, monkeypatch):
+    waits = []
+    monkeypatch.setattr(api_module, "BACKOFF_BASE_SECONDS", 0.25)
+    monkeypatch.setattr(api_module.random, "uniform", lambda low, high: high)
+    monkeypatch.setattr(api_module.Client, "_wait", lambda self, seconds, *_: waits.append(seconds))
+    api.fault("GET", 503, times=99)
+    with pytest.raises(ApiError):
+        make_client(api).get_record(HOST)
+    assert [w for w in waits if w >= 0.25] == [0.5, 1, 2, 4, 8]
+
+
+def test_retry_log_names_the_hostname_step_and_change(api, make_client, capsys):
+    context = {"hostname": HOST, "step": "step-1", "change_id": "c1"}
+    api.fault("GET", 503)
+    make_client(api).get_record(HOST, context=context)
+    entry = json.loads(capsys.readouterr().err)
+    assert entry["event"] == "api_retry" and entry | context == entry

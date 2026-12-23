@@ -194,8 +194,11 @@ class Client:
 
             if status != 429:  # a rate-limited request was never processed
                 maybe_applied = True
+            cause = f" ({payload})" if isinstance(status, str) else ""
             if attempt == MAX_ATTEMPTS:
-                raise ApiError(f"{target}: {reason} after {MAX_ATTEMPTS} attempts", maybe_applied)
+                raise ApiError(
+                    f"{target}: {reason}{cause} after {MAX_ATTEMPTS} attempts", maybe_applied
+                )
             backoff = random.uniform(0, min(BACKOFF_CAP_SECONDS, BACKOFF_BASE_SECONDS * 2**attempt))
             if status == 429:
                 pause = _retry_after(response_headers)
@@ -207,7 +210,7 @@ class Client:
                 "warning",
                 "api_retry",
                 request=target,
-                reason=reason,
+                reason=reason + cause,
                 attempt=attempt,
                 delay_seconds=round(backoff, 3),
                 **(context or {}),
@@ -216,7 +219,7 @@ class Client:
         raise AssertionError("unreachable")
 
     def _send(self, request):
-        """Send once. The status is a word when no complete response arrived."""
+        """Send once. Without a complete response, return a word as status and the cause as body."""
         # shortcut: the timeout covers each socket read, not the whole response. Use an HTTP
         # library with a total deadline if a server can drip-feed bytes.
         try:
@@ -229,7 +232,7 @@ class Client:
         except (OSError, UnicodeError, http.client.HTTPException) as exc:
             cause = getattr(exc, "reason", exc)
             timed_out = isinstance(cause, TimeoutError)
-            return ("timeout" if timed_out else "connection_error"), None, b""
+            return ("timeout" if timed_out else "connection_error"), None, str(cause)
 
 
 def _retry_after(headers) -> float:
