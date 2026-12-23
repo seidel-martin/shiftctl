@@ -5,12 +5,15 @@ import secrets
 import threading
 import time
 import traceback
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from .api import ApiError, Client, Conflict, Record, Stopped
 from .config import Config, is_int
 from .observability import Metrics, log
 from .planner import Weights, same_weights
+
+# After a signal, how long running requests and rollbacks may take to finish.
+STOP_GRACE_SECONDS = 5.0
 
 SUCCEEDED = "succeeded"
 ALREADY_APPLIED = "already_applied"
@@ -213,6 +216,8 @@ class Rollout:
         start = self._change["start"]
         context = self._context("rollback")
         log("error", "rollback_started", reason=reason, weights=start, **context)
+        # stands only if a signal cuts the rollback off
+        self._result.finish(NEEDS_PERSON, f"{reason}. ROLLBACK DID NOT FINISH")
         try:
             self._write(start, record, context, ignore_stop=True)
         except Conflict as exc:
@@ -281,6 +286,8 @@ def run_plan(
                 rollout, result = pending.get_nowait()
             except queue.Empty:
                 return
+            # stands only if the process has to exit before the rollout reports back
+            result.detail = "cut off while a request was running"
             try:
                 rollout.dry_run() if dry_run else rollout.run()
             except Exception as exc:  # one hostname must never stop the others
@@ -298,8 +305,16 @@ def run_plan(
     ]
     for thread in threads:
         thread.start()
-    for thread in threads:
-        thread.join()
+    deadline = None
+    while any(thread.is_alive() for thread in threads):
+        time.sleep(0.05)
+        if stop.is_set():
+            deadline = deadline or time.monotonic() + STOP_GRACE_SECONDS
+            if time.monotonic() > deadline:
+                log("error", "stop_grace_exceeded", seconds=STOP_GRACE_SECONDS)
+                break
+    # copies, because a thread that was cut off still holds the originals
+    results = [replace(result) for result in results]
     for result in results:
         metrics.results.labels(result.outcome).inc()
         log("info", "hostname_result", **vars(result) | {"unjudged": sorted(result.unjudged)})

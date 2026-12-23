@@ -1,0 +1,85 @@
+"""Signals need a real process."""
+
+import os
+import signal
+import subprocess
+import sys
+import time
+
+import pytest
+from conftest import ROOT
+
+VIDEO = "video.streamco.example"
+
+
+@pytest.fixture
+def start(run_cli, tmp_path):
+    """Write a plan in-process, then start `apply` as a process with the given soak time."""
+
+    def run(api, soak):
+        plan = str(tmp_path / "plan.json")
+        args = ("plan", "--desired", str(ROOT / "desired"), "--out", plan)
+        assert run_cli(api, *args, soak=soak)[0] == 0
+        api.calls.clear()
+        return subprocess.Popen(
+            [sys.executable, "-m", "shiftctl", "apply", "--plan", plan]
+            + ["--config", str(tmp_path / "shiftctl.yaml")],
+            cwd=ROOT,
+            env=os.environ | {"SHIFTCTL_TOKEN": "dev-token"},
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+
+    return run
+
+
+def wait_for(condition):
+    deadline = time.monotonic() + 15
+    while not condition():
+        assert time.monotonic() < deadline, "condition not reached"
+        time.sleep(0.02)
+
+
+def stop(process, signum):
+    started = time.monotonic()
+    process.send_signal(signum)
+    out, err = process.communicate(timeout=15)
+    assert "Traceback" not in err
+    return out, time.monotonic() - started
+
+
+@pytest.mark.parametrize("signum", [signal.SIGINT, signal.SIGTERM])
+def test_signal_during_soak_prints_last_known_weights(api, start, signum):
+    process = start(api, soak=60)
+    wait_for(lambda: api.count("PUT") == 4)
+    time.sleep(0.3)
+    out, seconds = stop(process, signum)
+    assert process.returncode == 130 and seconds < 3
+    assert out.count("INTERRUPTED") == 4
+    assert "live: alpha 50 / bravo 50" in out.split(VIDEO)[1]
+    assert api.count("PUT") == 4
+
+
+def test_signal_during_a_hanging_write_exits_and_admits_doubt(api, start):
+    api.fault(f"PUT /v1/records/{VIDEO}", before=lambda: time.sleep(20))
+    process = start(api, soak=60)
+    wait_for(lambda: api.count(f"PUT /v1/records/{VIDEO}") == 1)
+    # the request times out after 5 s and is then read back, which hangs as well
+    api.fault(f"GET /v1/records/{VIDEO}", before=lambda: time.sleep(20))
+    out, seconds = stop(process, signal.SIGTERM)
+    assert process.returncode == 130 and seconds < 7
+    assert "LAST KNOWN, may be out of date" in out.split(VIDEO)[1].split("\n")[1]
+
+
+def test_signal_during_a_hanging_rollback_asks_for_a_person(make_api, start):
+    api = make_api("degraded")
+    put = f"PUT /v1/records/{VIDEO}"
+    api.fault(put)
+    api.fault(put, before=lambda: time.sleep(20))
+    process = start(api, soak=0.1)
+    wait_for(lambda: api.count(put) == 2)
+    api.fault(f"GET /v1/records/{VIDEO}", before=lambda: time.sleep(20))
+    out, _ = stop(process, signal.SIGINT)
+    assert process.returncode == 130
+    assert "ROLLBACK" in out and "ACTION NEEDED" in out

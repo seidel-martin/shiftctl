@@ -13,7 +13,7 @@ dependencies = ["PyYAML>=6.0", "prometheus_client>=0.20"]
 dev = ["pytest>=8", "ruff>=0.6"]
 
 [project.scripts]
-shiftctl = "shiftctl.cli:main"
+shiftctl = "shiftctl.cli:entry_point"
 
 [tool.setuptools]
 packages = ["shiftctl"]

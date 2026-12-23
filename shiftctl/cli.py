@@ -1,6 +1,7 @@
 """Command line: arguments, signals, readable output and exit codes."""
 
 import argparse
+import os
 import signal
 import sys
 import threading
@@ -105,7 +106,7 @@ def _apply(args, metrics: Metrics, stop: threading.Event) -> int:
         _print_plan(plan)
     results = run_plan(plan, config, client, metrics, stop, args.dry_run)
     _print_summary(plan, results, args.dry_run)
-    return exit_code(results)
+    return EXIT_INTERRUPTED if stop.is_set() else exit_code(results)
 
 
 def exit_code(results: list[Result]) -> int:
@@ -185,3 +186,11 @@ def main(argv=None) -> int:
             log("error", "metrics_not_written", path=args.metrics_file, error=str(exc))
     log("info", "exit", command=args.command, code=code)
     return code
+
+
+def entry_point() -> None:
+    code = main()
+    sys.stdout.flush()
+    sys.stderr.flush()
+    # A request that outlived the stop grace period must not keep the process alive.
+    os._exit(code)
