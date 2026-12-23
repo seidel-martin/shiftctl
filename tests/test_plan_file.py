@@ -79,10 +79,12 @@ def test_unmanaged_records_may_have_names_that_policies_may_not(config, tmp_path
 
 def test_unusable_output_path_is_an_input_error(config, tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
-    for path in (Path(""), tmp_path / "missing" / "p.json"):
+    file = tmp_path / "file"
+    file.touch()
+    for path in (Path(""), tmp_path / "missing" / "p.json", file / "p.json", Path("x" * 250)):
         with pytest.raises(InputError, match="cannot write plan"):
             write_plan(sample(config), path)
-    assert list(tmp_path.iterdir()) == []
+    assert list(tmp_path.iterdir()) == [file]
 
 
 def test_edited_or_truncated_plan_is_rejected(config, tmp_path):

@@ -67,18 +67,18 @@ def test_other_statuses_are_not_retried_or_followed(api, make_client, status):
 
 def test_429_waits_for_retry_after_in_every_thread(api, make_client):
     client = make_client(api)
-    api.fault("GET", 429, headers={"Retry-After": "1"})
+    api.fault("GET", 429, headers={"Retry-After": "2"})
     started = time.monotonic()
     client.get_record(HOST)
-    assert time.monotonic() - started >= 1
+    assert time.monotonic() - started >= 2  # not the fallback of 1 s
 
-    api.fault("GET", 429, headers={"Retry-After": "1"})
+    api.fault("GET", 429, headers={"Retry-After": "2"})
     first = threading.Thread(target=client.get_record, args=(HOST,))
     started = time.monotonic()
     first.start()
     time.sleep(0.2)
     client.get_record(HOST)
-    assert time.monotonic() - started >= 1
+    assert time.monotonic() - started >= 2  # not the fallback of 1 s
     first.join()
 
 
@@ -145,3 +145,9 @@ def test_token_never_reaches_the_logs(api, make_client, capsys):
     logs = capsys.readouterr().err
     assert "api_retry" in logs
     assert "dev-token" not in logs + str(err.value)
+
+
+def test_host_that_cannot_be_encoded_is_an_api_error(api, make_client):
+    api.url = "http://api..example"
+    with pytest.raises(ApiError, match="connection_error"):
+        make_client(api).list_records()

@@ -109,8 +109,6 @@ class Rollout:
         steps = self._change["steps"]
         for number, weights in enumerate(steps, 1):
             name = f"{number}/{len(steps)}"
-            if self._stop.is_set():
-                return self._result.finish(INTERRUPTED, f"stopped before step {name}")
             started = time.monotonic()
             context = self._context(f"step-{number}")
             try:

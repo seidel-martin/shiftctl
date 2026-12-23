@@ -290,3 +290,10 @@ def test_hostname_still_queued_at_a_stop_does_not_claim_live_weights(api, config
     [result] = run_plan(plan, config, make_client(api, stop=stop), Metrics(), stop)
     assert (result.outcome, result.detail) == ("interrupted", "not started")
     assert not result.weights_certain and api.calls == []
+
+
+def test_failed_final_read_does_not_undo_a_healthy_rollout(api, rollout):
+    api.fault(GET)
+    api.fault(GET, 404)
+    result = rollout(api)
+    assert result.outcome == "succeeded" and "final re-read failed" in result.detail

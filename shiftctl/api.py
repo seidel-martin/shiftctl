@@ -226,7 +226,7 @@ class Client:
             except urllib.error.HTTPError as error:
                 with error:
                     return error.code, error.headers, error.read()
-        except (OSError, http.client.HTTPException) as exc:
+        except (OSError, UnicodeError, http.client.HTTPException) as exc:
             cause = getattr(exc, "reason", exc)
             timed_out = isinstance(cause, TimeoutError)
             return ("timeout" if timed_out else "connection_error"), None, b""

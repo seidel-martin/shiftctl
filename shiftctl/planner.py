@@ -1,5 +1,6 @@
 """Split weight changes into safe steps, and build, write and read the plan file."""
 
+import contextlib
 import hashlib
 import json
 import os
@@ -97,7 +98,8 @@ def write_plan(plan: dict, path: Path) -> None:
         temporary.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
         os.replace(temporary, path)
     except OSError as exc:
-        temporary.unlink(missing_ok=True)
+        with contextlib.suppress(OSError):
+            temporary.unlink()
         raise InputError(f"{path}: cannot write plan: {exc}") from exc
 
 
