@@ -51,7 +51,7 @@ def stop(process, *signums):
 
 
 @pytest.mark.parametrize(
-    "signums", [[signal.SIGINT], [signal.SIGTERM], [signal.SIGINT, signal.SIGTERM]]
+    "signums", [[signal.SIGINT], [signal.SIGTERM], [signal.SIGHUP], [signal.SIGINT, signal.SIGTERM]]
 )
 def test_signal_during_soak_prints_last_known_weights(api, start, signums):
     process = start(api, soak=60)
@@ -87,6 +87,18 @@ def test_signal_during_a_hanging_rollback_asks_for_a_person(make_api, start):
     out, _ = stop(process, signal.SIGINT)
     assert process.returncode == 130
     assert "ROLLBACK" in out and "ACTION NEEDED" in out, out
+
+
+def test_nohup_keeps_running_after_the_terminal_is_lost(api, start):
+    previous = signal.signal(signal.SIGHUP, signal.SIG_IGN)  # inherited, as nohup does it
+    try:
+        process = start(api, soak=0.5)
+    finally:
+        signal.signal(signal.SIGHUP, previous)
+    wait_for(lambda: api.count("PUT") >= 1)
+    process.send_signal(signal.SIGHUP)
+    out, _ = process.communicate(timeout=30)
+    assert process.returncode == 0 and out.count("SUCCEEDED") == 4
 
 
 def test_name_outside_the_terminal_encoding_does_not_hide_the_summary(api, start):

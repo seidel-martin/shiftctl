@@ -201,6 +201,8 @@ def entry_point() -> None:
     # A Python signal handler interrupts the main thread anywhere, also inside the lock that
     # stop.set() needs, and would then wait forever. A thread that waits for signals cannot.
     signals = {signal.SIGINT, signal.SIGTERM}
+    if signal.getsignal(signal.SIGHUP) != signal.SIG_IGN:  # a lost terminal, but respect nohup
+        signals.add(signal.SIGHUP)
     signal.pthread_sigmask(signal.SIG_BLOCK, signals)
     stop = threading.Event()
 
