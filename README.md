@@ -78,7 +78,7 @@ API's 5, because other clients share that limit.
 
 | Case | What it does | Why |
 |---|---|---|
-| Too few requests to judge | Continues, logs a warning, and prints `NOT VERIFIED` in the summary | `status.streamco.example` gets 40 requests a minute and could otherwise never move. The cost: a broken CDN can go live on a quiet hostname. |
+| Too few requests to judge | Continues and logs a warning each time. The summary prints `NOT VERIFIED` if it was still so at the last check | `status.streamco.example` gets 40 requests a minute and could otherwise never move. The cost: a broken CDN can go live on a quiet hostname. |
 | Health cannot be read after retries | Rolls back | Without data, nobody knows that viewers are fine. |
 | Rollback | One write, ignoring `max_step` | Viewers are seeing errors. Reverse steps would keep them there for several more soaks. The cost: the starting CDNs get the traffic back at once. |
 | Rollback fails | Exit 3 and an `ACTION NEEDED` block with owner and starting weights | |

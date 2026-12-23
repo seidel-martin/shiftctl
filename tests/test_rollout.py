@@ -220,6 +220,18 @@ def test_cdn_judged_healthy_later_is_no_longer_unverified(api, rollout):
     assert result.outcome == "succeeded" and result.unjudged == set()
 
 
+def test_rollback_clears_not_verified(api, rollout):
+    body = {
+        "cdns": {
+            "alpha": {"requests": 9000, "errors_5xx": 900},
+            "bravo": {"requests": 5, "errors_5xx": 0},
+        }
+    }
+    api.fault(HEALTH, 200, body=body)
+    result = rollout(api)
+    assert result.outcome == "rolled_back" and result.unjudged == set()
+
+
 def test_stop_during_a_rollback_still_finishes_it(make_api, rollout):
     api = make_api("degraded")
     stop = threading.Event()

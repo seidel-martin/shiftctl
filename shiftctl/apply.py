@@ -204,6 +204,7 @@ class Rollout:
         self._result.weights = live.weights
         self._result.weights_certain = True
         self._result.writes += 1
+        self._result.unjudged = set()  # it described the weights before this write
         log("info", "write", weights=weights, version=live.version, **context)
         return live
 
