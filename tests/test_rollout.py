@@ -164,7 +164,9 @@ def test_unknown_state_is_not_presented_as_known(api, rollout):
 
 
 @pytest.mark.parametrize(
-    "fault", [{"status": 503, "times": 6}, {"status": 200, "body": {}}, {"status": 404}]
+    "fault",
+    [{"status": 503, "times": 6}, {"status": 200, "body": {}}, {"status": 404}]
+    + [{"status": 200, "body": b"<html>", "times": 6}],
 )
 def test_unreadable_health_rolls_back(api, rollout, fault):
     api.fault(HEALTH, **fault)

@@ -37,6 +37,10 @@ class FaultyHandler(mock.Handler):
                     break
                 if not fault["applied"]:
                     self._body()
+                    if isinstance(fault["body"], bytes):
+                        self.send_response(fault["status"])
+                        self.end_headers()
+                        return self.wfile.write(fault["body"])
                     return self._json(fault["status"], fault["body"], fault["headers"])
                 self.forced = fault["status"]
                 break

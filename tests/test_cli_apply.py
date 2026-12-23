@@ -35,6 +35,7 @@ def test_happy_path_then_again(api, run_cli, planned, plan_path, tmp_path):
     assert api.weights("legacy.streamco.example") == {"alpha": 100}
     assert "NOT VERIFIED: too few requests to judge bravo" in text
     assert 'shiftctl_hostname_results_total{outcome="succeeded"} 4.0' in metrics.read_text()
+    assert "shiftctl_step_duration_seconds_count 8.0" in metrics.read_text()
     writes = [e for e in logs if e["event"] == "write"]
     assert len(writes) == 8
     assert all(e["hostname"] and e["step"] and e["change_id"] for e in writes)

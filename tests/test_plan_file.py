@@ -116,6 +116,14 @@ def test_edited_or_truncated_plan_is_rejected(config, tmp_path):
         (lambda p: p.update(unmanaged=[1]), "must list hostnames"),
         (lambda p: p["changes"].append(p["changes"][0]), "appears twice"),
         (lambda p: p.update(api_base_url="http://other"), "plan was made for"),
+        (
+            lambda p: p["changes"][0].update(
+                steps=[{"alpha": 75, "delta": 25}, {"alpha": 50, "delta": 50}],
+                start={"alpha": 100, "delta": 0},
+                target={"alpha": 50, "delta": 50},
+            ),
+            "unknown CDN 'delta' in target",
+        ),
         (lambda p: p.update(format=2), "unsupported plan format"),
     ],
 )
