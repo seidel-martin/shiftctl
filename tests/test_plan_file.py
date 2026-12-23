@@ -1,4 +1,5 @@
 import json
+from pathlib import Path
 
 import pytest
 
@@ -69,6 +70,21 @@ def test_round_trip_leaves_no_temporary_file(config, tmp_path):
     assert [p.name for p in tmp_path.iterdir()] == ["p.json"]
 
 
+def test_unmanaged_records_may_have_names_that_policies_may_not(config, tmp_path):
+    wildcard = "*.streamco.example"
+    live = {HOST: record({"alpha": 100}), wildcard: record({"alpha": 100}, wildcard)}
+    write_plan(build_plan([policy({"bravo": 100})], live, config), tmp_path / "p.json")
+    assert read_plan(tmp_path / "p.json", config)["unmanaged"] == [wildcard]
+
+
+def test_unusable_output_path_is_an_input_error(config, tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    for path in (Path(""), tmp_path / "missing" / "p.json"):
+        with pytest.raises(InputError, match="cannot write plan"):
+            write_plan(sample(config), path)
+    assert list(tmp_path.iterdir()) == []
+
+
 def test_edited_or_truncated_plan_is_rejected(config, tmp_path):
     path = tmp_path / "p.json"
     write_plan(sample(config), path)
@@ -91,6 +107,11 @@ def test_edited_or_truncated_plan_is_rejected(config, tmp_path):
         (lambda p: p["changes"][0]["steps"].pop(), "not the target"),
         (lambda p: p["changes"][0].pop("version"), "malformed"),
         (lambda p: p["changes"][0].update(hostname="../x"), "invalid hostname"),
+        (lambda p: p["changes"][0].pop("owner"), "malformed"),
+        (lambda p: p["changes"][0].update(owner=None), "invalid owner"),
+        (lambda p: p.pop("unchanged"), "malformed"),
+        (lambda p: p.update(unmanaged=None), "malformed"),
+        (lambda p: p.update(unmanaged=[1]), "must list hostnames"),
         (lambda p: p["changes"].append(p["changes"][0]), "appears twice"),
         (lambda p: p.update(api_base_url="http://other"), "plan was made for"),
         (lambda p: p.update(format=2), "unsupported plan format"),

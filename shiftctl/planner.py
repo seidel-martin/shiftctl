@@ -91,7 +91,7 @@ def plan_checksum(plan: dict) -> str:
 
 def write_plan(plan: dict, path: Path) -> None:
     """Write through a temporary file, so a crash cannot leave half a plan."""
-    temporary = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    temporary = Path(f"{path}.{os.getpid()}.tmp")
     try:
         document = {**plan, "checksum": plan_checksum(plan)}
         temporary.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
@@ -122,6 +122,9 @@ def read_plan(path: Path, config: Config) -> dict:
             for change in plan["changes"]
             for problem in _change_problems(change, config)
         ]
+        for title in ("unchanged", "unmanaged"):
+            if not all(isinstance(host, str) for host in plan[title]):
+                problems.append(f"{path}: {title} must list hostnames")
         if len(set(hosts)) != len(hosts):
             problems.append(f"{path}: a hostname appears twice")
     except (KeyError, TypeError, AttributeError) as exc:
@@ -137,6 +140,8 @@ def _change_problems(change: dict, config: Config) -> list[str]:
     problems = []
     if not is_hostname(change["hostname"]):
         problems.append("invalid hostname")
+    if not isinstance(change["owner"], str):
+        problems.append("invalid owner")
     if not is_int(change["version"], 0) or not is_int(change["max_step"], 1, 100):
         problems.append("invalid version or max_step")
     for weights in (start, *steps, target):
