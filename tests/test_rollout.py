@@ -64,6 +64,13 @@ def test_changed_version_is_skipped_without_a_write(api, rollout):
     assert api.count("PUT") == 0
 
 
+def test_edited_and_set_back_is_still_a_conflict(api, rollout):
+    api.drift(HOST, OTHER)
+    api.drift(HOST, START)
+    result = rollout(api)
+    assert (result.outcome, result.weights) == ("conflict", START) and api.count("PUT") == 0
+
+
 def test_same_version_with_other_weights_is_a_conflict(api, rollout):
     api.state.records[HOST]["weights"] = OTHER
     assert rollout(api).outcome == "conflict" and api.count("PUT") == 0

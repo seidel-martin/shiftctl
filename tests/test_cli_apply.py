@@ -45,6 +45,16 @@ def test_happy_path_then_again(api, run_cli, planned, plan_path, tmp_path):
     assert code == 0 and text.count("ALREADY_APPLIED") == 4 and api.count("PUT") == 0
 
 
+def test_unwritable_metrics_file_does_not_change_the_exit_code(
+    api, run_cli, planned, plan_path, tmp_path
+):
+    planned(api)
+    metrics = str(tmp_path / "missing" / "m.prom")
+    code, text, logs = run_cli(api, "apply", "--plan", plan_path, "--metrics-file", metrics)
+    assert code == 0 and text.count("SUCCEEDED") == 4
+    assert any(e["event"] == "metrics_not_written" for e in logs)
+
+
 def test_rollback_and_conflict_do_not_stop_the_others(make_api, run_cli, planned, plan_path):
     api = make_api("degraded")
     planned(api)
