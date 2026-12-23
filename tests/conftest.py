@@ -1,4 +1,6 @@
 import dataclasses
+import json
+import signal
 import threading
 from argparse import Namespace
 from http.server import ThreadingHTTPServer
@@ -8,6 +10,7 @@ import pytest
 
 import mock_traffic_api as mock
 from shiftctl import api as api_module
+from shiftctl.cli import main
 from shiftctl.config import load_config
 from shiftctl.observability import Metrics
 
@@ -112,3 +115,23 @@ def make_client(config):
         return api_module.Client(settings, token, Metrics(), stop or threading.Event(), rate)
 
     return make
+
+
+@pytest.fixture
+def run_cli(tmp_path, monkeypatch, capsys):
+    """Run the CLI in-process against a fake API. Returns (exit code, stdout, log entries)."""
+    monkeypatch.setenv("SHIFTCTL_TOKEN", "dev-token")
+    previous = {s: signal.getsignal(s) for s in (signal.SIGINT, signal.SIGTERM)}
+
+    def run(fake, *args, soak=0.01):
+        text = (ROOT / "shiftctl.yaml").read_text()
+        text = text.replace("http://127.0.0.1:8080", fake.url)
+        text = text.replace("soak_seconds: 3", f"soak_seconds: {soak}")
+        (tmp_path / "shiftctl.yaml").write_text(text)
+        code = main([*args, "--config", str(tmp_path / "shiftctl.yaml")])
+        out, err = capsys.readouterr()
+        return code, out, [json.loads(line) for line in err.splitlines()]
+
+    yield run
+    for signum, handler in previous.items():
+        signal.signal(signum, handler)
