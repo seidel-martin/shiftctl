@@ -27,6 +27,9 @@ Libraries: `PyYAML` reads the YAML files, `prometheus_client` writes the metrics
 `ruff` and `flake8` (with `flake8-bas`, for blank lines around blocks) are for development.
 HTTP uses the standard library.
 
+Every pull request runs lint, the tests and `pip-audit` (known vulnerabilities in the installed
+packages) in GitHub Actions.
+
 ## Design
 
 | File | Job |
@@ -112,7 +115,6 @@ check and rolls back onto it. For an incident, set `max_step: 100` so that the d
 ## Left out
 
 - Resuming a crashed `apply`. Make a new plan instead, which starts from the live weights.
-- A GitHub Actions workflow.
 - A property-testing library. A seeded loop checks the step rules on 5,000 random changes.
 
 ## What the AI got wrong
