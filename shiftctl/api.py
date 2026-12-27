@@ -64,9 +64,11 @@ class _RateLimiter:
         """Take the slot and return 0, or return how long to wait before trying again."""
         with self._lock:
             now = time.monotonic()
+
             if now >= self._next:
                 self._next = now + self._interval
                 return 0.0
+
             return self._next - now
 
     def pause(self, seconds: float) -> None:
@@ -77,9 +79,11 @@ class _RateLimiter:
 
 def read_token(config: Config) -> str:
     token = os.environ.get(config.token_env, "")
+
     # http.client puts an invalid header value, here the token, in its error message
     if not token or not token.isascii() or not token.isprintable() or " " in token:
         raise InputError(f"environment variable {config.token_env} must hold the API token")
+
     return token
 
 
@@ -102,18 +106,23 @@ class Client:
     def list_records(self) -> dict[str, dict]:
         """Return every live record by hostname, or raise. Never returns a partial list."""
         records, cursor, seen = {}, None, set()
+
         while True:
             query = {"limit": 100} | ({} if cursor is None else {"cursor": cursor})
             _, page = self._request("GET", f"/v1/records?{urlencode(query)}")
+
             try:
                 records |= {item["hostname"]: item for item in page["items"]}
                 cursor = page["next_cursor"]
             except (KeyError, TypeError) as exc:
                 raise ApiError(f"malformed page of records: {exc!r}") from exc
+
             if cursor is None:
                 return records
+
             if cursor in seen:
                 raise ApiError("the record list repeats a cursor, so it would never end")
+
             seen.add(cursor)
 
     def get_record(self, hostname: str, *, ignore_stop=False, context=None) -> Record:
@@ -146,8 +155,10 @@ class Client:
 
     def get_health(self, hostname: str, *, context=None) -> dict:
         _, body = self._request("GET", f"/v1/health/{quote(hostname)}", context=context)
+
         if not isinstance(body, dict) or not isinstance(body.get("cdns"), dict):
             raise ApiError("malformed health response")
+
         return body["cdns"]
 
     def _wait(self, seconds: float, ignore_stop: bool, maybe_applied: bool) -> None:
@@ -162,18 +173,23 @@ class Client:
         """Return (headers, JSON body) of a 2xx response, else raise ApiError."""
         headers = {"Authorization": f"Bearer {self._token}", **(headers or {})}
         data = None
+
         if body is not None:
             data = json.dumps(body).encode()
             headers["Content-Type"] = "application/json"
+
         request = urllib.request.Request(
             self._base_url + path, data=data, headers=headers, method=method
         )
         target = f"{method} {path.partition('?')[0]}"
         maybe_applied = False
+
         for attempt in range(1, MAX_ATTEMPTS + 1):
             self._wait(0, ignore_stop, maybe_applied)
+
             while delay := self._limiter.try_acquire():
                 self._wait(delay, ignore_stop, maybe_applied)
+
             status, response_headers, payload = self._send(request)
             self._metrics.api_requests.labels(method, str(status)).inc()
 
@@ -193,17 +209,22 @@ class Client:
 
             if status != 429:  # a rate-limited request was never processed
                 maybe_applied = True
+
             cause = f" ({payload})" if isinstance(status, str) else ""
+
             if attempt == MAX_ATTEMPTS:
                 raise ApiError(
                     f"{target}: {reason}{cause} after {MAX_ATTEMPTS} attempts", maybe_applied
                 )
+
             backoff = random.uniform(0, BACKOFF_BASE_SECONDS * 2**attempt)
+
             if status == 429:
                 pause = _retry_after(response_headers)
                 self._limiter.pause(pause)
                 # jitter on top, so clients that were limited together do not return together
                 backoff = pause + random.uniform(0, BACKOFF_BASE_SECONDS)
+
             self._metrics.retries.labels(reason).inc()
             log(
                 "warning",
@@ -215,6 +236,7 @@ class Client:
                 **(context or {}),
             )
             self._wait(backoff, ignore_stop, maybe_applied)
+
         raise AssertionError("unreachable")
 
     def _send(self, request):
@@ -243,9 +265,13 @@ def _retry_after(headers) -> float:
 
 def _parse_record(headers, body) -> Record:
     etag = headers.get("ETag")
+
     if not isinstance(body, dict) or not etag or not is_int(body.get("version"), 0):
         raise ApiError("malformed record response")
+
     weights = body.get("weights")
+
     if weight_problems(weights, weights or ()):
         raise ApiError("malformed weights in record response")
+
     return Record(weights, body["version"], etag, str(body.get("updated_by")))

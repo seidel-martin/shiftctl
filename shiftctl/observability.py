@@ -19,6 +19,7 @@ disable_created_metrics()
 def log(level: str, event: str, **fields) -> None:
     entry = {"ts": datetime.now(UTC).isoformat(timespec="milliseconds"), "level": level}
     entry |= {"event": event, **fields}
+
     # one write call per line, so lines from parallel hostnames do not mix
     with contextlib.suppress(OSError):  # a closed pipe or full disk must not stop a rollback
         sys.stderr.write(json.dumps(entry, default=str) + "\n")

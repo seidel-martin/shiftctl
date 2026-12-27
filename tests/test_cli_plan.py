@@ -57,6 +57,7 @@ def test_missing_token_is_an_input_error(api, run_cli, tmp_path, monkeypatch):
 def test_usage_error_exits_1_not_2(api, run_cli):
     with pytest.raises(SystemExit) as err:
         run_cli(api, "plan")
+
     assert err.value.code == 1
 
 

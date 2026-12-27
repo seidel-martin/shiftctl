@@ -33,6 +33,7 @@ def test_supplied_invalid_state_reports_every_problem_in_one_run(config):
         ("no-owner.yaml", "", "owner must be"),
     ]
     assert len(problems) == len(expected)
+
     for problem, parts in zip(problems, expected, strict=True):
         assert all(part in problem for part in parts), problem
 
@@ -68,6 +69,7 @@ def test_duplicate_hostname_across_files(tmp_path, config):
         (tmp_path / name).write_text(
             "owner: x\npolicies: [{hostname: a.example, weights: {alpha: 100}}]"
         )
+
     _, _, problems = load_desired(tmp_path, config)
     assert len(problems) == 1 and "b.yml" in problems[0] and "a.yaml" in problems[0]
 
@@ -102,8 +104,10 @@ def test_hostname(host, ok):
 def test_config_reports_every_problem(tmp_path):
     path = tmp_path / "c.yaml"
     path.write_text("api: {base_url: 'ftp://x', timeout_seconds: .nan}\ncdns: [a, a]\n")
+
     with pytest.raises(InputError) as err:
         load_config(path)
+
     assert len(err.value.problems) == 9
 
 

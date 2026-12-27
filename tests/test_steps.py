@@ -32,6 +32,7 @@ def split(rng, count):
 
 def test_step_rules_hold_for_random_changes():
     rng = random.Random(1)
+
     for _ in range(5000):
         cdns = [f"cdn{i}" for i in range(rng.randint(2, 7))]
         start = dict(zip(cdns, split(rng, len(cdns)), strict=True))
@@ -43,12 +44,15 @@ def test_step_rules_hold_for_random_changes():
         largest = max(abs(target[c] - start[c]) for c in cdns)
         assert len(steps) == math.ceil(largest / max_step), case
         assert [start, *steps][-1] == target, case
+
         for before, after in zip([start, *steps], steps, strict=False):
             assert sum(after.values()) == 100, case
+
             for cdn in cdns:
                 assert abs(after[cdn] - before[cdn]) <= max_step, case
                 # never overshoots, so no CDN gets more traffic than start or target gave it
                 assert min(start[cdn], target[cdn]) <= after[cdn], case
                 assert after[cdn] <= max(start[cdn], target[cdn]), case
+
         shuffled = {c: start[c] for c in reversed(cdns)}
         assert compute_steps(shuffled, target, max_step) == steps, case

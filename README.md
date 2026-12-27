@@ -23,8 +23,9 @@ export SHIFTCTL_TOKEN=dev-token
 
 The plan and the summary go to stdout, JSON logs to stderr (`2>apply.log` separates them).
 
-Libraries: `PyYAML` reads the YAML files, `prometheus_client` writes the metrics file. `pytest`
-and `ruff` are for development. HTTP uses the standard library.
+Libraries: `PyYAML` reads the YAML files, `prometheus_client` writes the metrics file. `pytest`,
+`ruff` and `flake8` (with `flake8-bas`, for blank lines around blocks) are for development.
+HTTP uses the standard library.
 
 ## Design
 
