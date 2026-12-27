@@ -56,14 +56,18 @@ class _NotWritten(Exception):
 def judge_health(weights: Weights, health: dict, config: Config) -> tuple[list[str], list[str]]:
     """Return (failures, CDNs with too few requests to judge) for CDNs with weight above 0."""
     failures, unjudged = [], []
+
     for cdn, weight in sorted(weights.items()):
         if weight == 0:
             continue
+
         stats = health.get(cdn, {"requests": 0, "errors_5xx": 0})
         requests = stats.get("requests") if isinstance(stats, dict) else None
         errors = stats.get("errors_5xx") if isinstance(stats, dict) else None
+
         if not is_int(requests, 0) or not is_int(errors, 0):
             raise ApiError(f"malformed health data for {cdn}")
+
         if requests == 0 or requests < config.min_requests:
             unjudged.append(cdn)
         elif errors / requests > config.max_error_ratio:
@@ -71,6 +75,7 @@ def judge_health(weights: Weights, health: dict, config: Config) -> tuple[list[s
                 f"{cdn} has {errors / requests:.2%} 5xx over {requests} requests, "
                 f"limit {config.max_error_ratio:.2%}"
             )
+
     return failures, unjudged
 
 
@@ -104,13 +109,17 @@ class Rollout:
 
     def run(self) -> None:
         record = self._precheck()
+
         if record is None:
             return
+
         steps = self._change["steps"]
+
         for number, weights in enumerate(steps, 1):
             name = f"{number}/{len(steps)}"
             started = time.monotonic()
             context = self._context(f"step-{number}")
+
             try:
                 record = self._write(weights, record, context)
             except Conflict as exc:
@@ -119,23 +128,30 @@ class Rollout:
                 if self._stop.is_set():
                     doubt = "" if self._result.weights_certain else ", which may still go live"
                     return self._result.finish(INTERRUPTED, f"stopped before step {name}{doubt}")
+
                 if number == 1 and self._result.weights_certain:
                     return self._result.finish(FAILED, f"step {name} was refused: {exc}")
+
                 if number == 1:
                     return self._needs_person(f"step {name} may still go live: {exc}")
+
                 return self._rollback(record, f"step {name} was not written: {exc}")
             except ApiError as exc:
                 return self._needs_person(f"step {name} may or may not be live: {exc}")
 
             if self._stop.wait(self._config.soak_seconds):
                 return self._result.finish(INTERRUPTED, f"stopped after step {name}, not checked")
+
             try:
                 problem = self._check_health(weights, context)
             except Stopped:
                 return self._result.finish(INTERRUPTED, f"stopped after step {name}, not checked")
+
             self._metrics.step_duration.observe(time.monotonic() - started)
+
             if problem:
                 return self._rollback(record, f"health gate failed at step {name}: {problem}")
+
         self._confirm(record)
 
     def _context(self, step: str) -> dict:
@@ -153,10 +169,13 @@ class Rollout:
         except Stopped:
             self._result.finish(INTERRUPTED, "stopped before the record was read")
             return None
+
         self._saw_live(record)
+
         if same_weights(record.weights, self._change["target"]):
             self._result.finish(ALREADY_APPLIED, "live weights already match the target")
             return None
+
         # weights are compared too, in case the API ever reuses a version number
         if record.version != self._change["version"] or not same_weights(
             record.weights, self._change["start"]
@@ -167,6 +186,7 @@ class Rollout:
                 f"{record.version} by {record.updated_by!r}. Make a new plan",
             )
             return None
+
         return record
 
     def _write(self, weights: Weights, record: Record, context: dict, ignore_stop=False) -> Record:
@@ -176,6 +196,7 @@ class Rollout:
         still unchanged, and ApiError if the record cannot be read.
         """
         self._result.weights_certain = False
+
         try:
             live = self._client.put_weights(
                 self._host,
@@ -189,16 +210,20 @@ class Rollout:
             if isinstance(exc, Stopped) and not exc.maybe_applied:
                 self._result.weights_certain = True
                 raise _NotWritten(str(exc)) from exc
+
             # Even a 412 can come from our own write, if an earlier attempt was applied but
             # answered with an error. The change id tells, as it is unique to this run and step.
             log("warning", "write_not_confirmed", error=str(exc), **context)
             live = self._client.get_record(self._host, ignore_stop=True, context=context)
+
             if live.version == record.version:
                 # after a timeout or 5xx the server may still be working on the write
                 self._result.weights_certain = not exc.maybe_applied
                 raise _NotWritten(str(exc)) from exc
+
             if live.updated_by != context["change_id"] or not same_weights(live.weights, weights):
                 raise Conflict(live) from exc
+
         self._result.weights = live.weights
         self._result.weights_certain = True
         self._result.writes += 1
@@ -215,6 +240,7 @@ class Rollout:
             # without health data nobody knows whether viewers are fine
             log("error", "health_decision", decision="fail", reason=str(exc), **context)
             return f"cannot read health: {exc}"
+
         self._result.unjudged = set(unjudged)
         log(
             "error" if failures else "warning" if unjudged else "info",
@@ -234,12 +260,14 @@ class Rollout:
         log("error", "rollback_started", reason=reason, weights=start, **context)
         # stands only if a signal cuts the rollback off
         self._result.finish(NEEDS_PERSON, f"{reason}. ROLLBACK DID NOT FINISH")
+
         try:
             try:
                 self._write(start, record, context, ignore_stop=True)
             except Conflict as exc:
                 if not self._is_our_step(exc.current):
                     raise
+
                 # a step we gave up on was applied after all, so roll back from there
                 self._saw_live(exc.current)
                 self._write(start, exc.current, context, ignore_stop=True)
@@ -278,8 +306,10 @@ class Rollout:
         except (ApiError, Stopped) as exc:
             log("warning", "final_check_failed", error=str(exc), hostname=self._host)
             return self._result.finish(SUCCEEDED, "all steps passed, final re-read failed")
+
         if live.version != record.version:
             return self._conflict(Conflict(live), "after the last step")
+
         self._result.finish(SUCCEEDED, "all steps passed")
 
 
@@ -297,6 +327,7 @@ def run_plan(
     log("info", "apply_started", plan=plan_id, run=run_id, dry_run=dry_run)
     results = []
     pending = queue.SimpleQueue()
+
     for change in plan["changes"]:
         result = Result(change["hostname"], change["start"])
         results.append(result)
@@ -309,8 +340,10 @@ def run_plan(
                 rollout, result = pending.get_nowait()
             except queue.Empty:
                 return
+
             # stands only if the process has to exit before the rollout reports back
             result.detail = "cut off while a request was running"
+
             try:
                 rollout.dry_run() if dry_run else rollout.run()
             except Exception as exc:  # one hostname must never stop the others
@@ -326,19 +359,27 @@ def run_plan(
         threading.Thread(target=work, daemon=True)
         for _ in range(min(config.concurrency, len(results)))
     ]
+
     for thread in threads:
         thread.start()
+
     deadline = None
+
     while any(thread.is_alive() for thread in threads):
         time.sleep(0.05)
+
         if stop.is_set():
             deadline = deadline or time.monotonic() + STOP_GRACE_SECONDS
+
             if time.monotonic() > deadline:
                 log("error", "stop_grace_exceeded", seconds=STOP_GRACE_SECONDS)
                 break
+
     # copies, because a thread that was cut off still holds the originals
     results = [replace(result) for result in results]
+
     for result in results:
         metrics.results.labels(result.outcome).inc()
         log("info", "hostname_result", **vars(result) | {"unjudged": sorted(result.unjudged)})
+
     return results

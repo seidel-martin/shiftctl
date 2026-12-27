@@ -1,0 +1,3 @@
+# Only blank lines around if/for/while/with/try/match/def/class. Ruff checks everything else.
+[flake8]
+select = BAS5,BAS6,BAS7

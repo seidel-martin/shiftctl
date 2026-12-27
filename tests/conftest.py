@@ -28,22 +28,30 @@ class FaultyHandler(mock.Handler):
 
     def _dispatch(self, method):
         self.server.calls.append(f"{method} {self.path}")
+
         for fault in list(self.server.faults):
             if fault["times"] > 0 and fault["match"] in f"{method} {self.path}":
                 fault["times"] -= 1
+
                 if fault["before"]:
                     fault["before"]()
+
                 if fault["status"] is None:
                     break
+
                 if not fault["applied"]:
                     self._body()
+
                     if isinstance(fault["body"], bytes):
                         self.send_response(fault["status"])
                         self.end_headers()
                         return self.wfile.write(fault["body"])
+
                     return self._json(fault["status"], fault["body"], fault["headers"])
+
                 self.forced = fault["status"]
                 break
+
         return super()._dispatch(method)
 
     def _json(self, status, payload, headers=None):
@@ -103,6 +111,7 @@ def make_api(monkeypatch):
         return started[-1]
 
     yield make
+
     for fake in started:
         fake.server.shutdown()
         fake.server.server_close()

@@ -36,6 +36,7 @@ def start(run_cli, tmp_path):
 
 def wait_for(condition):
     deadline = time.monotonic() + 15
+
     while not condition():
         assert time.monotonic() < deadline, "condition not reached"
         time.sleep(0.02)
@@ -43,8 +44,10 @@ def wait_for(condition):
 
 def stop(process, *signums):
     started = time.monotonic()
+
     for signum in signums:
         process.send_signal(signum)
+
     out, err = process.communicate(timeout=15)
     assert "Traceback" not in err
     return out, time.monotonic() - started
@@ -91,10 +94,12 @@ def test_signal_during_a_hanging_rollback_asks_for_a_person(make_api, start):
 
 def test_nohup_keeps_running_after_the_terminal_is_lost(api, start):
     previous = signal.signal(signal.SIGHUP, signal.SIG_IGN)  # inherited, as nohup does it
+
     try:
         process = start(api, soak=0.5)
     finally:
         signal.signal(signal.SIGHUP, previous)
+
     wait_for(lambda: api.count("PUT") >= 1)
     process.send_signal(signal.SIGHUP)
     out, _ = process.communicate(timeout=30)

@@ -140,6 +140,7 @@ def test_first_step_that_may_still_land_needs_a_person(api, rollout):
 def test_refused_first_step_failed_for_certain(api, rollout, statuses):
     for status in statuses:
         api.fault(PUT, status, headers={"Retry-After": "0"})
+
     result = rollout(api)
     assert result.outcome == "failed" and result.weights_certain
     assert api.count("PUT") == len(statuses)

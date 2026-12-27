@@ -81,9 +81,11 @@ def test_unusable_output_path_is_an_input_error(config, tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     file = tmp_path / "file"
     file.touch()
+
     for path in (Path(""), tmp_path / "missing" / "p.json", file / "p.json", Path("x" * 250)):
         with pytest.raises(InputError, match="cannot write plan"):
             write_plan(sample(config), path)
+
     assert list(tmp_path.iterdir()) == [file]
 
 
@@ -92,12 +94,17 @@ def test_edited_or_truncated_plan_is_rejected(config, tmp_path):
     write_plan(sample(config), path)
     text = path.read_text()
     path.write_text(text.replace("75", "74"))
+
     with pytest.raises(InputError, match="checksum"):
         read_plan(path, config)
+
     path.write_text(text[:-20])
+
     with pytest.raises(InputError, match="cannot read"):
         read_plan(path, config)
+
     path.write_text("[]")
+
     with pytest.raises(InputError, match="checksum"):
         read_plan(path, config)
 
@@ -132,5 +139,6 @@ def test_unsafe_plan_with_a_valid_checksum_is_rejected(config, tmp_path, edit, m
     edit(plan)
     plan["checksum"] = plan_checksum(plan)
     (tmp_path / "p.json").write_text(json.dumps(plan))
+
     with pytest.raises(InputError, match=message):
         read_plan(tmp_path / "p.json", config)

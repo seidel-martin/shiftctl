@@ -13,3 +13,4 @@ test: setup
 lint: setup
 	.venv/bin/ruff check .
 	.venv/bin/ruff format --check .
+	.venv/bin/flake8 shiftctl tests

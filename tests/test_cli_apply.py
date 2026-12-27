@@ -90,11 +90,15 @@ def test_dry_run_writes_nothing_and_reports_conflicts(api, run_cli, planned, pla
 
 def test_edited_plan_is_refused_before_any_request(api, run_cli, planned, plan_path):
     planned(api)
+
     with open(plan_path) as file:
         plan = json.load(file)
+
     plan["changes"][0]["steps"][0] = {"alpha": 0, "bravo": 100}
+
     with open(plan_path, "w") as file:
         json.dump(plan, file)
+
     code, text, _ = run_cli(api, "apply", "--plan", plan_path)
     assert code == 1 and "checksum" in text and api.calls == []
 
@@ -109,8 +113,10 @@ def test_wrong_token_exits_1_without_writes(api, run_cli, planned, plan_path, mo
 def test_hostnames_run_in_parallel_up_to_the_limit(api, run_cli, planned, plan_path):
     planned(api)
     together = threading.Barrier(4, timeout=5)
+
     for host in (API, VIDEO, WEB, STATUS):
         api.fault(f"PUT /v1/records/{host}", before=together.wait)
+
     assert run_cli(api, "apply", "--plan", plan_path)[0] == 0  # a broken barrier drops requests
     assert not together.broken
 
@@ -125,7 +131,9 @@ def test_no_more_hostnames_than_the_limit_run_together(
         with lock:
             running[0] += 1
             most[0] = max(most[0], running[0])
+
         original(self)
+
         with lock:
             running[0] -= 1
 
@@ -157,6 +165,7 @@ def test_a_bug_in_one_rollout_is_reported_and_isolated(
     def broken(self, weights, context):
         if context["hostname"] == VIDEO:
             raise RuntimeError("bug")
+
         return original(self, weights, context)
 
     monkeypatch.setattr(Rollout, "_check_health", broken)
