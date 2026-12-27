@@ -1,0 +1,33 @@
+name: CI
+
+# Runs when a PR is opened or reopened, and on every push to it.
+on: pull_request
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.14"]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python-version }}
+      - run: make lint
+      - run: make test
+        if: ${{ !cancelled() }}
+      - name: Check installed packages for known vulnerabilities
+        if: ${{ !cancelled() }}
+        run: pipx run pip-audit --skip-editable --path .venv/lib/python*/site-packages
