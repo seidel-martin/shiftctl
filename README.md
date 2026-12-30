@@ -141,4 +141,4 @@ I used Claude Code for this project.
 
 ## Time spent
 
-TODO(Martin): fill in.
+About 4 hours.
