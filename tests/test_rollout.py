@@ -302,7 +302,7 @@ def test_hostname_still_queued_at_a_stop_does_not_claim_live_weights(api, config
     stop = threading.Event()
     stop.set()
     change = {"hostname": HOST, "start": START, "steps": [TARGET], "target": TARGET}
-    plan = {"checksum": "sha256:x", "changes": [change]}
+    plan = {"checksum": "sha256:x", "changes": [change], "unchanged": []}
     [result] = run_plan(plan, config, make_client(api, stop=stop), Metrics(), stop)
     assert (result.outcome, result.detail) == ("interrupted", "not started")
     assert not result.weights_certain and api.calls == []

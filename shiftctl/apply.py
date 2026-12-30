@@ -378,6 +378,8 @@ def run_plan(
     # copies, because a thread that was cut off still holds the originals
     results = [replace(result) for result in results]
 
+    metrics.results.labels("unchanged").inc(len(plan["unchanged"]))
+
     for result in results:
         metrics.results.labels(result.outcome).inc()
         log("info", "hostname_result", **vars(result) | {"unjudged": sorted(result.unjudged)})
